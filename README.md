@@ -15,10 +15,13 @@ dsh-plugins/
 ├── pnpm-workspace.yaml           # packages/*
 ├── README.md                     # this file
 └── packages/
-    └── dsh-session-retention/    # first package: age-based chat Session retention
+    ├── dsh-session-retention/    # first package: age-based chat Session retention
+    └── dsh-request-retry-fallback/  # host-only: delayed retry of declined model requests
 ```
 
-Each package keeps its own toolchain and build outputs, so a package can be read on its own:
+Each package keeps its own toolchain and build outputs, so a package can be read on its own. A host-only package
+(`dsh-request-retry-fallback`) carries only the Host rows below: no `dsh.client`, `./client` export,
+`tsconfig.client.json` or `tsdown.config.ts`.
 
 | Path | Owns |
 | --- | --- |

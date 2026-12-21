@@ -1,0 +1,16 @@
+# Bundle patch for dsh-request-retry-fallback.
+#
+# One `insert` row keyed by the package id; the id is the Loader row id and the
+# configuration namespace. `config` states the shipped policy explicitly so
+# `dsh --profile <p> --dump-config` shows it: only `AMBIGUOUS_DELIVERY` is
+# retried, each retried request waits 30 s, and at most 3 retries run for one
+# failed step. A field absent from the profile patch falls back to the schema
+# default, which is the same value.
+- insert:
+    - id: dsh-request-retry-fallback
+      name: dsh-request-retry-fallback
+      config:
+        codes:
+          - AMBIGUOUS_DELIVERY
+        delayMs: 30000
+        maxAttempts: 3

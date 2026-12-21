@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Request retry fallback",
+    "description": "Retry a model request that failed with a configured code after a fixed delay"
+  }
+}

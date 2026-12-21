@@ -8,6 +8,36 @@ importers:
 
   .: {}
 
+  packages/dsh-request-retry-fallback:
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: link:../../../deepseek-harness/vendor/cordis
+        version: link:../../../deepseek-harness/vendor/cordis
+      '@deepseek-ai/dsh-agent':
+        specifier: link:../../../deepseek-harness/packages/core/agent
+        version: link:../../../deepseek-harness/packages/core/agent
+      '@deepseek-ai/dsh-brand':
+        specifier: link:../../../deepseek-harness/packages/util/brand
+        version: link:../../../deepseek-harness/packages/util/brand
+      '@deepseek-ai/dsh-llm-retry':
+        specifier: link:../../../deepseek-harness/packages/llm/llm-retry
+        version: link:../../../deepseek-harness/packages/llm/llm-retry
+      '@deepseek-ai/dsh-session-projection':
+        specifier: link:../../../deepseek-harness/packages/session/session-projection
+        version: link:../../../deepseek-harness/packages/session/session-projection
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../deepseek-harness/vendor/schemastery
+        version: link:../../../deepseek-harness/vendor/schemastery
+      '@types/node':
+        specifier: ^22.20.0
+        version: 22.20.5
+      typescript:
+        specifier: ^5.9.0
+        version: 5.9.3
+      zod:
+        specifier: link:../../../deepseek-harness/packages/session/session-projection/node_modules/zod
+        version: link:../../../deepseek-harness/packages/session/session-projection/node_modules/zod
+
   packages/dsh-session-retention:
     devDependencies:
       '@deepseek-ai/cordis':
