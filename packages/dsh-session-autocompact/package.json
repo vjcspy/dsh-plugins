@@ -1,0 +1,133 @@
+{
+  "name": "dsh-session-autocompact",
+  "version": "0.1.0",
+  "description": "dsh plugin: automatic Session compaction at an absolute token limit. Before a step sends a request, a Session whose estimated context reaches the limit (400000 by default, exact provider/model overrides) is compacted through a model-written summary; after any compaction one bounded message restores project rules, prompts, answers, todos and file lists the compaction removed. The browser half renders the limits as a page in the Plugins settings panel.",
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "types": "./lib/client/index.d.ts",
+      "default": "./lib/client.js"
+    },
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "license": "MIT",
+  "private": true,
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "session",
+    "compaction",
+    "context",
+    "settings"
+  ],
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": "^0.3.0-rc.4"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "src",
+    "locale"
+  ],
+  "scripts": {
+    "build": "pnpm run build:host && pnpm run build:client",
+    "build:host": "tsc -p tsconfig.json",
+    "build:client": "tsc -p tsconfig.client.json && tsdown --config tsdown.config.ts",
+    "check": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.client.json",
+    "typecheck": "pnpm run check"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.0.2",
+    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-compaction": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-compaction-basic": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-session": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-session-projection": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-token-meter": ">=0.3.0-rc.4",
+    "@deepseek-ai/schemastery": ">=3.18.2",
+    "zod": "^4.6.6"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-agent": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-compaction": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-compaction-basic": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-llm": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session-projection": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-token-meter": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    },
+    "zod": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "link:../../../deepseek-harness/vendor/cordis",
+    "@deepseek-ai/cordis-plugin-loader": "link:../../../deepseek-harness/vendor/loader",
+    "@deepseek-ai/dsh-agent": "link:../../../deepseek-harness/packages/core/agent",
+    "@deepseek-ai/dsh-api-remotes": "link:../../../deepseek-harness/packages/api/remotes",
+    "@deepseek-ai/dsh-api-settings-controller": "link:../../../deepseek-harness/packages/api/settings-controller",
+    "@deepseek-ai/dsh-client-connection": "link:../../../deepseek-harness/packages/client/connection",
+    "@deepseek-ai/dsh-client-locale": "link:../../../deepseek-harness/packages/client/locale",
+    "@deepseek-ai/dsh-client-ui-plugin-manager": "link:../../../deepseek-harness/packages/client/ui-plugin-manager",
+    "@deepseek-ai/dsh-client-ui-renderer": "link:../../../deepseek-harness/packages/client/ui-renderer",
+    "@deepseek-ai/dsh-client-ui-settings": "link:../../../deepseek-harness/packages/client/ui-settings",
+    "@deepseek-ai/dsh-client-ui-slots": "link:../../../deepseek-harness/packages/client/ui-slots",
+    "@deepseek-ai/dsh-compaction": "link:../../../deepseek-harness/packages/compaction/compaction",
+    "@deepseek-ai/dsh-compaction-basic": "link:../../../deepseek-harness/packages/compaction/compaction-basic",
+    "@deepseek-ai/dsh-llm": "link:../../../deepseek-harness/packages/llm/llm",
+    "@deepseek-ai/dsh-session": "link:../../../deepseek-harness/packages/core/session",
+    "@deepseek-ai/dsh-session-projection": "link:../../../deepseek-harness/packages/session/session-projection",
+    "@deepseek-ai/dsh-token-meter": "link:../../../deepseek-harness/packages/llm/token-meter",
+    "@deepseek-ai/dsh-tool-registry-ptc": "link:../../../deepseek-harness/packages/core/tool-registry-ptc",
+    "@deepseek-ai/dsh-tool-todo": "link:../../../deepseek-harness/packages/todo/tool-todo",
+    "@deepseek-ai/schemastery": "link:../../../deepseek-harness/vendor/schemastery",
+    "@types/node": "^22.20.0",
+    "@types/react": "~18.3.1",
+    "react": "^18.2.0",
+    "tsdown": "link:../../../deepseek-harness/node_modules/tsdown",
+    "typescript": "^5.9.0",
+    "zod": "link:../../../deepseek-harness/packages/session/session-projection/node_modules/zod"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-api-remotes"
+      ]
+    }
+  }
+}

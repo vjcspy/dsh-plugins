@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session autocompact",
+    "description": "Compact a Session above a token limit and restore the context a compaction drops"
+  }
+}

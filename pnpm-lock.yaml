@@ -38,6 +38,87 @@ importers:
         specifier: link:../../../deepseek-harness/packages/session/session-projection/node_modules/zod
         version: link:../../../deepseek-harness/packages/session/session-projection/node_modules/zod
 
+  packages/dsh-session-autocompact:
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: link:../../../deepseek-harness/vendor/cordis
+        version: link:../../../deepseek-harness/vendor/cordis
+      '@deepseek-ai/cordis-plugin-loader':
+        specifier: link:../../../deepseek-harness/vendor/loader
+        version: link:../../../deepseek-harness/vendor/loader
+      '@deepseek-ai/dsh-agent':
+        specifier: link:../../../deepseek-harness/packages/core/agent
+        version: link:../../../deepseek-harness/packages/core/agent
+      '@deepseek-ai/dsh-api-remotes':
+        specifier: link:../../../deepseek-harness/packages/api/remotes
+        version: link:../../../deepseek-harness/packages/api/remotes
+      '@deepseek-ai/dsh-api-settings-controller':
+        specifier: link:../../../deepseek-harness/packages/api/settings-controller
+        version: link:../../../deepseek-harness/packages/api/settings-controller
+      '@deepseek-ai/dsh-client-connection':
+        specifier: link:../../../deepseek-harness/packages/client/connection
+        version: link:../../../deepseek-harness/packages/client/connection
+      '@deepseek-ai/dsh-client-locale':
+        specifier: link:../../../deepseek-harness/packages/client/locale
+        version: link:../../../deepseek-harness/packages/client/locale
+      '@deepseek-ai/dsh-client-ui-plugin-manager':
+        specifier: link:../../../deepseek-harness/packages/client/ui-plugin-manager
+        version: link:../../../deepseek-harness/packages/client/ui-plugin-manager
+      '@deepseek-ai/dsh-client-ui-renderer':
+        specifier: link:../../../deepseek-harness/packages/client/ui-renderer
+        version: link:../../../deepseek-harness/packages/client/ui-renderer
+      '@deepseek-ai/dsh-client-ui-settings':
+        specifier: link:../../../deepseek-harness/packages/client/ui-settings
+        version: link:../../../deepseek-harness/packages/client/ui-settings
+      '@deepseek-ai/dsh-client-ui-slots':
+        specifier: link:../../../deepseek-harness/packages/client/ui-slots
+        version: link:../../../deepseek-harness/packages/client/ui-slots
+      '@deepseek-ai/dsh-compaction':
+        specifier: link:../../../deepseek-harness/packages/compaction/compaction
+        version: link:../../../deepseek-harness/packages/compaction/compaction
+      '@deepseek-ai/dsh-compaction-basic':
+        specifier: link:../../../deepseek-harness/packages/compaction/compaction-basic
+        version: link:../../../deepseek-harness/packages/compaction/compaction-basic
+      '@deepseek-ai/dsh-llm':
+        specifier: link:../../../deepseek-harness/packages/llm/llm
+        version: link:../../../deepseek-harness/packages/llm/llm
+      '@deepseek-ai/dsh-session':
+        specifier: link:../../../deepseek-harness/packages/core/session
+        version: link:../../../deepseek-harness/packages/core/session
+      '@deepseek-ai/dsh-session-projection':
+        specifier: link:../../../deepseek-harness/packages/session/session-projection
+        version: link:../../../deepseek-harness/packages/session/session-projection
+      '@deepseek-ai/dsh-token-meter':
+        specifier: link:../../../deepseek-harness/packages/llm/token-meter
+        version: link:../../../deepseek-harness/packages/llm/token-meter
+      '@deepseek-ai/dsh-tool-registry-ptc':
+        specifier: link:../../../deepseek-harness/packages/core/tool-registry-ptc
+        version: link:../../../deepseek-harness/packages/core/tool-registry-ptc
+      '@deepseek-ai/dsh-tool-todo':
+        specifier: link:../../../deepseek-harness/packages/todo/tool-todo
+        version: link:../../../deepseek-harness/packages/todo/tool-todo
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../deepseek-harness/vendor/schemastery
+        version: link:../../../deepseek-harness/vendor/schemastery
+      '@types/node':
+        specifier: ^22.20.0
+        version: 22.20.5
+      '@types/react':
+        specifier: ~18.3.1
+        version: 18.3.31
+      react:
+        specifier: ^18.2.0
+        version: 18.3.1
+      tsdown:
+        specifier: link:../../../deepseek-harness/node_modules/tsdown
+        version: link:../../../deepseek-harness/node_modules/tsdown
+      typescript:
+        specifier: ^5.9.0
+        version: 5.9.3
+      zod:
+        specifier: link:../../../deepseek-harness/packages/session/session-projection/node_modules/zod
+        version: link:../../../deepseek-harness/packages/session/session-projection/node_modules/zod
+
   packages/dsh-session-retention:
     devDependencies:
       '@deepseek-ai/cordis':

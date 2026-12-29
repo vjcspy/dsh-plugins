@@ -1,0 +1,21 @@
+# Bundle patch for dsh-session-autocompact.
+#
+# One `insert` row keyed by the package id: it is the Loader row id, the settings
+# namespace the Configure page writes through, and the `<package>#<row id>` key
+# the browser half registers under `plugins.row.config`.
+#
+# `config` states the shipped policy so `dsh --profile <p> --dump-config` shows
+# it. `summaryMaxTokens` and `restoreTokens` are not volatile: editing them
+# reloads the plugin. A route override is one `modelLimits` item:
+#   { provider: <provider id>, model: <model id>, limitTokens: <integer> }
+- insert:
+    - id: dsh-session-autocompact
+      name: dsh-session-autocompact
+      config:
+        enabled: true
+        limitTokens: 400000
+        modelLimits: []
+        retainTokens: 20000
+        restore: true
+        summaryMaxTokens: 32768
+        restoreTokens: 40000
