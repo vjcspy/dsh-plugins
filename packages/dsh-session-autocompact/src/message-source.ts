@@ -1,9 +1,8 @@
 /**
  * The `autocompact-restore` message source.
  *
- * A kind of its own keeps the message apart from the producers it quotes: `dsh-project-context`
- * reconciles every `project-rules` message as its own delivery, and a quoted prompt must never look
- * like a new `user` message.
+ * A kind of its own keeps the message apart from the producers it quotes: a quoted prompt must
+ * never look like a new `user` message.
  *
  * @module dsh-session-autocompact/message-source
  */

@@ -30,7 +30,6 @@ In this order, each block only when it was compacted away and only as a whole:
 
 | Block | Bound |
 | --- | --- |
-| Last project rules `dsh-project-context` delivered, unchanged, while that plugin runs with rules on | whole snapshot |
 | Prompts: the first one and the newest ones | 20,000 tokens, 4,000 each |
 | The delegation brief of a subagent | 8,000 tokens |
 | Answers to `ask_user_question` | newest 10, 4,000 tokens |
@@ -77,6 +76,10 @@ that, and compactions then follow each other closely.
 - **After an overflow recovery** the restore message arrives with the next step, so an answer produced by the recovery
   itself does not see it.
 - **A compaction can stand without a request behind it** when a later listener rejects or empties the step.
+- **Project rules are not in the restore message.** `dsh-project-context` sends them itself after a compaction, from
+  version `0.2.2`. With an older version a compacted Session has no project rules, so update that
+  plugin first. The request that core repeats inside the same step after a context overflow has none either;
+  the next step has them.
 - **Not restored:** goal, approved plan text, running jobs and subagents, and files that were only read. The summary
   covers them.
 - **Claude Code children are not covered.** `@deepseek-ai/dsh-subagent-claude-code` never runs the agent loop.

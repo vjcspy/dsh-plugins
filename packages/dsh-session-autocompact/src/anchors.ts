@@ -24,9 +24,6 @@ import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
 import type {} from '@deepseek-ai/dsh-tool-todo'
 import { RESTORE_KIND } from './message-source.ts'
 
-/** Source kind of the rules snapshot `dsh-project-context` delivers. */
-export const RULES_KIND = 'project-rules'
-
 /** Characters per token of the token meter's fixed heuristic. */
 const CHARS_PER_TOKEN = 4
 
@@ -76,7 +73,6 @@ const anchorStateSchema = z.object({
   answersSince: z.number().int(),
   /** Compaction of the newest restore message. */
   restoredId: z.string().nullable(),
-  rules: z.object({ ...anchor, cleared: z.boolean() }).nullable(),
   prompts: z.array(promptAnchor),
   brief: messageAnchor.nullable(),
   answers: z.array(textAnchor),
@@ -116,7 +112,7 @@ function cut(text: string, maxTokens: number): string {
  * @param content - message content.
  * @returns the text; other block types are left out.
  */
-export function textOf(content: readonly ContentBlock[]): string {
+function textOf(content: readonly ContentBlock[]): string {
   return content.flatMap(block => (block.type === 'text' ? [block.text] : [])).join('\n').trim()
 }
 
@@ -261,8 +257,6 @@ function applyUserMessage(state: AnchorState, event: SessionEvent<'user/message'
     }
     case RESTORE_KIND:
       return { ...state, restoredId: String(source['compactionId']) }
-    case RULES_KIND:
-      return { ...state, rules: { ...base, cleared: source['cleared'] === true } }
     case 'agent-message':
       return state.brief !== null || state.parentSession === null || source['senderSessionId'] !== state.parentSession
         ? state
@@ -339,7 +333,7 @@ function applyEvent(state: AnchorState, event: SessionEvent): AnchorState {
 /** Host-only projection of the restore anchors and the compact gate's turn position. */
 export const anchorProjection: ProjectionDefinition<'dshSessionAutocompact', AnchorState> = {
   key: 'dshSessionAutocompact',
-  stateVersion: 1,
+  stateVersion: 2,
   stateSchema: anchorStateSchema,
   init: (header, inheritedEventCount) => ({
     ignoreBefore: header.origin === 'subagent' || header.origin === 'side' ? inheritedEventCount : 0,
@@ -351,7 +345,6 @@ export const anchorProjection: ProjectionDefinition<'dshSessionAutocompact', Anc
     checkpoint: null,
     answersSince: 0,
     restoredId: null,
-    rules: null,
     prompts: [],
     brief: null,
     answers: [],

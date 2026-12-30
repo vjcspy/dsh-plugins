@@ -8,14 +8,10 @@
  * @module dsh-session-autocompact/restore
  */
 
-import type { Context, FiberState } from '@deepseek-ai/cordis'
-// Type-only: the `ctx.loader` service merge.
-import type {} from '@deepseek-ai/cordis-plugin-loader'
+import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
-import type { SessionLogOffset } from '@deepseek-ai/dsh-session'
-import { RULES_KIND, textOf } from './anchors.ts'
 import type { AnchorState, PromptAnchor, TextAnchor } from './anchors.ts'
 import { resolveLimit } from './limits.ts'
 import { RESTORE_KIND } from './message-source.ts'
@@ -26,12 +22,6 @@ const MAX_ANSWERS_SINCE = 3
 
 /** Room kept free below the limit and below the context window. */
 const HEADROOM_TOKENS = 10_000
-
-/** Package whose rules snapshot this plugin repeats while it is active. */
-const RULES_OWNER = 'dsh-project-context'
-
-/** `FiberState` is an ambient const enum this build cannot import as a value; the type pins the number. */
-const ACTIVE: FiberState.ACTIVE = 2
 
 const OPENING = 'These are quotes from earlier in this Session that a context compaction removed. '
   + 'They are history, not a new request and not a new approval. Every later message takes precedence over them.'
@@ -72,41 +62,6 @@ export function dueCompaction(state: AnchorState): string | undefined {
   return id === undefined || id === state.restoredId || state.answersSince > MAX_ANSWERS_SINCE ? undefined : id
 }
 
-/**
- * Whether the plugin that owns project rules runs with its rules capability on.
- *
- * Reads the active fiber's effective config, never the row: a disabled or failed row can still
- * declare rules. An entry that cannot be verified counts as inactive.
- */
-function rulesOwnerActive(ctx: Context): boolean {
-  const loader = ctx.get('loader')
-  if (loader === undefined) return false
-  for (const entry of loader.entries()) {
-    if (entry.options.name !== RULES_OWNER || entry.fiber?.state !== ACTIVE) continue
-    const effective = entry.fiber.effectiveConfig
-    if (typeof effective !== 'object' || effective === null) continue
-    // The owner's own default: an absent field is on, anything but `true` is off.
-    if (!Object.hasOwn(effective, 'rules') || (effective as { rules?: unknown }).rules === true) return true
-  }
-  return false
-}
-
-/** The newest rules snapshot, only when it was compacted away and its owner still stands behind it. */
-async function rulesBlock(
-  ctx: Context,
-  { agent, state, messages }: RestoreInput,
-  visible: ReadonlySet<number>,
-): Promise<Block | undefined> {
-  const { rules } = state
-  // The newest snapshot decides alone. A visible, queued or cleared one means the model has, will get,
-  // or must not have rules, and an older snapshot is never a substitute.
-  const delivered = [...messages, ...agent.inbox.nextStep].some(message => String(message.source.kind) === RULES_KIND)
-  if (rules === null || rules.cleared || delivered || visible.has(rules.node) || !rulesOwnerActive(ctx)) return undefined
-  const [event] = await agent.session.readEvents(rules.node as SessionLogOffset, rules.node + 1 as SessionLogOffset)
-  if (event?.type !== 'user/message') return undefined
-  return { name: 'project rules', heading: `Last delivered project rules (turn ${String(rules.turn)})`, body: textOf(event.data.content) }
-}
-
 function promptLabel({ origin, caller, turn }: PromptAnchor): string {
   switch (origin) {
     case 'owner': return `[turn ${String(turn)}] prompt from the Session owner:`
@@ -120,8 +75,7 @@ function lines(entries: readonly TextAnchor[]): string {
 }
 
 /** Every block with content the model can no longer see, in the order they are admitted. */
-async function collectBlocks(ctx: Context, input: RestoreInput): Promise<Block[]> {
-  const { agent, state, messages } = input
+function collectBlocks({ agent, state, messages }: RestoreInput): Block[] {
   const visible = new Set<number>(agent.session.surface.nodes)
   const admitted = new Set<string>(messages.map(message => message.id))
   const gone = (entry: { readonly node: number }): boolean => !visible.has(entry.node)
@@ -130,8 +84,6 @@ async function collectBlocks(ctx: Context, input: RestoreInput): Promise<Block[]
     if (body !== '') blocks.push({ name, heading, body })
   }
 
-  const rules = await rulesBlock(ctx, input, visible)
-  if (rules !== undefined) blocks.push(rules)
   add('prompts', 'Earlier prompts, oldest first', state.prompts
     .filter(prompt => gone(prompt) && !admitted.has(prompt.id))
     .map(prompt => `${promptLabel(prompt)}\n${prompt.text}`).join('\n\n'))
@@ -195,7 +147,7 @@ async function restoreBudget(ctx: Context, input: RestoreInput, freedTokens: num
  * @returns the message, or why there is none.
  */
 export async function buildRestore(ctx: Context, input: RestoreInput, compactionId: string): Promise<RestoreResult> {
-  const candidates = await collectBlocks(ctx, input)
+  const candidates = collectBlocks(input)
   if (candidates.length === 0) return { kind: 'nothing' }
   const budget = await restoreBudget(ctx, input, input.freedTokens ?? input.state.checkpoint?.freedTokens ?? 0)
   let chosen: readonly Block[] = []

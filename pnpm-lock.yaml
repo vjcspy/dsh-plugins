@@ -43,9 +43,6 @@ importers:
       '@deepseek-ai/cordis':
         specifier: link:../../../deepseek-harness/vendor/cordis
         version: link:../../../deepseek-harness/vendor/cordis
-      '@deepseek-ai/cordis-plugin-loader':
-        specifier: link:../../../deepseek-harness/vendor/loader
-        version: link:../../../deepseek-harness/vendor/loader
       '@deepseek-ai/dsh-agent':
         specifier: link:../../../deepseek-harness/packages/core/agent
         version: link:../../../deepseek-harness/packages/core/agent
