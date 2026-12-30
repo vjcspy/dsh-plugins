@@ -16,7 +16,9 @@ One `agent/pre-step` listener runs in front of every other one.
 2. **Compaction.** At or above the limit it replaces everything except the last `retainTokens` with a summary written by
    the Session's own model. The request keeps the system prompt, tools, messages and reasoning effort of the
    conversation. Tool results are not pruned first. Core's transaction does the rest: lock, stability check, a check that
-   the summary is smaller than what it replaces, log records and chat row.
+   the summary is smaller than what it replaces, log records and chat row. The summary is told to leave out what the
+   host sends again by itself: project rules, the root `AGENTS.md`, the skill catalog, and the tool and subagent lists.
+   `/compact` uses core's own summary prompt, which has no such instruction.
 3. **Restore.** At the next step that sends a request, after **any** compaction (this plugin's, `/compact`, core's own),
    it adds one message in front of the new input with the items the compaction removed.
 
@@ -77,8 +79,8 @@ that, and compactions then follow each other closely.
   itself does not see it.
 - **A compaction can stand without a request behind it** when a later listener rejects or empties the step.
 - **Project rules are not in the restore message.** `dsh-project-context` sends them itself after a compaction, from
-  version `0.2.2`. With an older version a compacted Session has no project rules, so update that
-  plugin first. The request that core repeats inside the same step after a context overflow has none either;
+  version `0.2.2`. With an older version a compacted Session has no project rules, neither here nor in the summary, so
+  update that plugin first. The request that core repeats inside the same step after a context overflow has none either;
   the next step has them.
 - **Not restored:** goal, approved plan text, running jobs and subagents, and files that were only read. The summary
   covers them.
