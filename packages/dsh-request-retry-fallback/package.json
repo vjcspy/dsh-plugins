@@ -1,7 +1,7 @@
 {
   "name": "dsh-request-retry-fallback",
-  "version": "0.1.0",
-  "description": "dsh plugin: a last-resort delayed retry of a model request whose failure every other agent/request-error listener declined. For a configured failure code (default AMBIGUOUS_DELIVERY) it waits a fixed delay (default 30 s) and re-runs the request of the same open turn and step, at most a configured number of times per step (default 3), for top-level Agents and native subagent children alike.",
+  "version": "0.2.0",
+  "description": "dsh plugin: a last-resort delayed retry of a model request whose failure every other agent/request-finish listener declined. For a configured failure code (default AMBIGUOUS_DELIVERY) it waits a fixed delay (default 30 s) and re-runs the request of the same open turn and step, at most a configured number of times per step (default 3), for top-level Agents and native subagent children alike.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -25,7 +25,7 @@
   ],
   "engines": {
     "node": ">=22.19.0",
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.4.0-rc.2"
   },
   "files": [
     "lib",

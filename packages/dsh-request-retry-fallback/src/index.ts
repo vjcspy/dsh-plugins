@@ -1,11 +1,13 @@
 /**
  * Host plugin: a last-resort, delayed retry of a model request whose failure every other
- * `agent/request-error` listener declined.
+ * `agent/request-finish` listener declined.
  *
- * The listener delegates first (`await next()`) and returns a downstream retry unchanged, so
- * `llm-retry` and compaction recovery keep priority. It claims a failure only when the rest of
- * the chain declined it, its `failure.code` is listed in `codes`, and the provider retry policy
- * is absent or `normal` (an `always` policy belongs to `llm-retry`). It then appends `llm/retry`,
+ * The event also fires for every successful attempt, and a `retry` answer resends any of them, so
+ * the listener leaves each finish other than `error` and `aborted` to the chain. For those two it
+ * delegates first (`await next()`) and returns a downstream retry unchanged, `beforeResend`
+ * included, so `llm-retry` and compaction recovery keep priority. It claims a failure only when the
+ * rest of the chain declined it, its `failure.code` is listed in `codes`, and the provider retry
+ * policy is absent or `normal` (an `always` policy belongs to `llm-retry`). It then appends `llm/retry`,
  * waits `delayMs` (cancelled by the turn signal and by plugin disposal), appends
  * `llm/retry-started`, and returns `{ kind: 'retry' }`: the agent loop prepares a new request
  * for the same open turn and step. At most `maxAttempts` retries run per (provider, turn, step).
@@ -24,11 +26,11 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import type { Context, Events } from '@deepseek-ai/cordis'
+import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { z as zod } from 'zod'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { RequestErrorAction } from '@deepseek-ai/dsh-agent'
+import type { RequestFinishAction, RequestFinishPayload } from '@deepseek-ai/dsh-agent'
 // Type-only: `RetryId` and the `llm/retry` / `llm/retry-started` `SessionEventMap` members.
 import type { RetryId } from '@deepseek-ai/dsh-llm-retry'
 // Type-only: pulls the `ctx.sessionProjections` service merge.
@@ -81,6 +83,9 @@ const fallbackStateSchema: zod.ZodType<FallbackState> = zod.record(zod.string(),
   retryId: zod.custom<RetryId>(value => typeof value === 'string'),
 }))
 
+/** The normalized failure an `error` or `aborted` finish carries. */
+type RequestFailure = Extract<RequestFinishPayload['reason'], { kind: 'error' | 'aborted' }>['failure']
+
 function cancellableDelay(delayMs: number, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false)
   return new Promise((resolve) => {
@@ -120,18 +125,19 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
   const lifetime = new AbortController()
   // Only plugin-owned work: downstream recovery from `next()` is never tracked here.
-  const active = new Set<Promise<RequestErrorAction>>()
+  const active = new Set<Promise<RequestFinishAction>>()
 
-  function track(operation: Promise<RequestErrorAction>): Promise<RequestErrorAction> {
+  function track(operation: Promise<RequestFinishAction>): Promise<RequestFinishAction> {
     const tracked = operation.finally(() => active.delete(tracked))
     active.add(tracked)
     return tracked
   }
 
   async function fallback(
-    { agent, turn, step, provider, failure, signal }: Parameters<Events['agent/request-error']>[0],
-    downstream: RequestErrorAction,
-  ): Promise<RequestErrorAction> {
+    { agent, turn, step, config: { provider }, signal }: RequestFinishPayload,
+    failure: RequestFailure,
+    downstream: RequestFinishAction,
+  ): Promise<RequestFinishAction> {
     const handle = await projectionReady
     if (signal.aborted || ctx.fiber.uid === null || lifetime.signal.aborted) return downstream
     const { delayMs, maxAttempts } = config
@@ -168,15 +174,17 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     return { kind: 'retry' }
   }
 
-  const disposeListener = ctx.on('agent/request-error', async (
+  const disposeListener = ctx.on('agent/request-finish', async (
     payload,
-    next: () => Promise<RequestErrorAction>,
+    next: () => Promise<RequestFinishAction>,
   ) => {
+    const { reason } = payload
+    if (reason.kind !== 'error' && reason.kind !== 'aborted') return next()
     const downstream = await next()
     if (downstream?.kind === 'retry') return downstream
-    if (payload.retryPolicy?.mode === 'always' || !config.codes.includes(payload.failure.code)) return downstream
+    if (payload.retryPolicy?.mode === 'always' || !config.codes.includes(reason.failure.code)) return downstream
     if (payload.signal.aborted || lifetime.signal.aborted) return downstream
-    return track(fallback(payload, downstream))
+    return track(fallback(payload, reason.failure, downstream))
   })
 
   ctx.effect(() => async () => {

@@ -11,14 +11,16 @@ same open turn and step, for a top-level Agent and for every native child Agent 
 
 ## Behaviour
 
-The plugin registers one untagged `agent/request-error` waterfall listener on its root context. Scope-filtered dispatch
+The plugin registers one untagged `agent/request-finish` waterfall listener on its root context. Scope-filtered dispatch
 admits it for every native `ReactLoopAgent`: top-level Sessions, subagent children, workflow `agent()` children and team
 members.
 
-For each failed request attempt:
+The event fires for every finished request attempt. A finish other than `error` or `aborted` goes straight to the rest of
+the chain. For each failed attempt:
 
-1. **Delegate first.** It calls `await next()` and returns any downstream `{ kind: 'retry' }` unchanged, so `llm-retry`
-   and compaction recovery keep priority. An error thrown by `next()` propagates unchanged.
+1. **Delegate first.** It calls `await next()` and returns any downstream `{ kind: 'retry' }` unchanged, its
+   `beforeResend` callback included, so `llm-retry` and compaction recovery keep priority. An error thrown by `next()`
+   propagates unchanged.
 2. **Claim only declined failures.** It acts only when the downstream result is not a retry, `failure.code` is listed in
    `codes`, and the provider retry policy is absent or `mode: 'normal'`. It never claims a payload under an `always`
    policy: that backoff belongs to `llm-retry`, and the outcome must not depend on plugin load order.
@@ -69,13 +71,13 @@ step: `maxAttempts` counts only this plugin's attempts.
   consume quota twice for one step, and the outcome of the first request stays unknown. The failed attempt dispatched no
   local tool, because tools run only after an `assistant/message` exists.
 - **Claude Code children are not covered.** `@deepseek-ai/dsh-subagent-claude-code` children run the Claude Code CLI,
-  not the agent loop, so `agent/request-error` never fires for them.
+  not the agent loop, so `agent/request-finish` never fires for them.
 - **Only failures that reach the waterfall.** A failure before the stream starts (route resolution, for example) or a
-  stream that throws mid-iteration never reaches `agent/request-error`.
+  stream that throws mid-iteration never reaches `agent/request-finish`.
 - **After `maxAttempts`** the failure is terminal and "Continue generating" stays hidden for codes outside the core's
   continuable set; typing `continue` remains the manual fallback.
-- **Pre-stable host API.** `agent/request-error` and the `llm/retry` record are pre-stable `0.3.0-rc.4` APIs.
-  `engines.dsh` is `^0.3.0-rc.4`, so DSH refuses the plugin on `0.4.0`; re-check it on every baseline bump.
+- **Pre-stable host API.** `agent/request-finish` and the `llm/retry` record are pre-stable `0.4.0-rc.2` APIs.
+  `engines.dsh` is `^0.4.0-rc.2`, so DSH skips the plugin on `0.3` and on `0.5`; re-check it on every baseline bump.
 
 ## Build and install
 
