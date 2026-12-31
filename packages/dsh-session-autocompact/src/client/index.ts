@@ -33,8 +33,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   }
 }
 
-/** Services this half reads. A dotted service resolves only when its parent is listed too. */
-export const inject = ['slots', 'locale', 'configForms', 'remote', 'remote.models']
+/** Services this half reads. A `remote:` namespace is read through `remote`, so both are listed. */
+export const inject = ['slots', 'locale', 'configForms', 'remote', 'remote:models']
 
 /** Package name and row id; the row id is also the settings namespace. */
 const PLUGIN_ID = 'dsh-session-autocompact'

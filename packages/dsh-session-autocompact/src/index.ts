@@ -71,7 +71,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const anchors = await ctx.sessionProjections.register(anchorProjection)
   // Isolated: the engine must never become the `compaction` service other plugins read.
   const realm = ctx.isolate('compaction')
-  await realm.plugin(CheckpointEngine, { auto: false, maxTokens: config.summaryMaxTokens })
+  await realm.plugin(CheckpointEngine, {
+    auto: false,
+    maxTokens: config.summaryMaxTokens,
+    // The restore message quotes the prompts, and a summary that covers only a part is a failure.
+    quoteTokens: 0,
+    maxSummaryOmissions: 0,
+  })
 
   const attempts = new WeakMap<Session, Attempt>()
   /** Freed tokens of this plugin's newest compaction, measured with the provider-anchored meter. */

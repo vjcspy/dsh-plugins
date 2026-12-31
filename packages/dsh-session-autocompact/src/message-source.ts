@@ -21,7 +21,7 @@ export interface AutocompactRestoreSource {
   readonly summary: string
 }
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'autocompact-restore': AutocompactRestoreSource
   }

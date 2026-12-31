@@ -3,7 +3,7 @@
 DSH plugin that compacts a Session once its estimated context reaches an absolute token limit, and restores the context
 that a compaction drops.
 
-DSH compacts by itself only near the context window, about 800,000 tokens for a model with a 1,000,000 window. This
+DSH compacts by itself only near the context window, about 900,000 tokens for a model with a 1,000,000 window. This
 plugin adds one limit for every model (400,000 by default) and exact limits per provider and model. It applies to main
 Agents and to native subagents.
 
@@ -18,7 +18,9 @@ One `agent/pre-step` listener runs in front of every other one.
    conversation. Tool results are not pruned first. Core's transaction does the rest: lock, stability check, a check that
    the summary is smaller than what it replaces, log records and chat row. The summary is told to leave out what the
    host sends again by itself: project rules, the root `AGENTS.md`, the skill catalog, and the tool and subagent lists.
-   `/compact` uses core's own summary prompt, which has no such instruction.
+   `/compact` uses core's own summary prompt, which has no such instruction. Core's quote of recent messages in the
+   checkpoint is off here, because the restore message does that; so is core's repeat of a summary without its oldest
+   messages.
 3. **Restore.** At the next step that sends a request, after **any** compaction (this plugin's, `/compact`, core's own),
    it adds one message in front of the new input with the items the compaction removed.
 
@@ -85,7 +87,7 @@ that, and compactions then follow each other closely.
 - **Not restored:** goal, approved plan text, running jobs and subagents, and files that were only read. The summary
   covers them.
 - **Claude Code children are not covered.** `@deepseek-ai/dsh-subagent-claude-code` never runs the agent loop.
-- **Pre-stable host API.** `BasicCompactionEngine.summarize()` may change; `engines.dsh` is `^0.3.0-rc.4`. Re-check on
+- **Pre-stable host API.** `BasicCompactionEngine.summarize()` may change; `engines.dsh` is `^0.4.0-rc.2`. Re-check on
   every baseline bump.
 
 ## Build and install

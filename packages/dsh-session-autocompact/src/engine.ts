@@ -12,7 +12,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import { BlockAssembler, contentHasImage, LlmError } from '@deepseek-ai/dsh-llm'
 import type {
-  ContentBlock, FinishReason, GenerateOptions, Message, RequestUserInput, TokenUsage, ToolSchema,
+  ContentBlock, FinishReason, GenerateOptions, RequestMessage, RequestUserInput, TokenUsage, ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import { estimateContent, estimateToolsTokens, ROLE_OVERHEAD } from '@deepseek-ai/dsh-token-meter/estimate'
 import { CHECKPOINT_INSTRUCTION } from './instruction.ts'
@@ -26,7 +26,7 @@ const MAX_MARGIN_TOKENS = 32_768
 /** Replayed conversation prefix core hands to `summarize()`. */
 interface SummaryInput {
   readonly tools?: readonly ToolSchema[]
-  readonly messages: readonly Message[]
+  readonly messages: readonly RequestMessage[]
 }
 
 /** Summary and the exact call that produced it, as core records them. */
@@ -76,7 +76,10 @@ export class CheckpointEngine extends BasicCompactionEngine {
     // The heuristic prices text only. What the provider reported above it, and the visual price of
     // retained images, is part of the same input, so both are added in full.
     const measured = tokenMeter.measure(session, header)
-    const inputTokens = input.messages.reduce((total, message) => total + tokenMeter.estimateMessage(message), 0)
+    // A request-only user input is no `Message`; the second branch is `estimateMessage()`'s own formula.
+    const inputTokens = input.messages.reduce((total, message) => total + (message.role === 'system'
+      ? tokenMeter.estimateMessage(message)
+      : estimateContent(message.content) + ROLE_OVERHEAD), 0)
       + Math.max(estimateToolsTokens(header), measured.totalTokens - measured.surfaceTokens)
       + measured.nodes.reduce((total, node) => total + Math.max(0, node.tokens - node.heuristicTokens), 0)
       + estimateContent(instruction.content) + ROLE_OVERHEAD

@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-autocompact",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "dsh plugin: automatic Session compaction at an absolute token limit. Before a step sends a request, a Session whose estimated context reaches the limit (400000 by default, exact provider/model overrides) is compacted through a model-written summary; after any compaction one bounded message restores prompts, answers, todos and file lists the compaction removed. The browser half renders the limits as a page in the Plugins settings panel.",
   "type": "module",
   "main": "lib/index.js",
@@ -29,7 +29,7 @@
   ],
   "engines": {
     "node": ">=22.19.0",
-    "dsh": "^0.3.0-rc.4"
+    "dsh": "^0.4.0-rc.2"
   },
   "files": [
     "lib",
