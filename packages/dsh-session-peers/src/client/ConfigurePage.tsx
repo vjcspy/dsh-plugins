@@ -1,8 +1,8 @@
 /**
- * The configuration page: the two switches and the expiry time.
+ * The configuration page: three switches, the expiry time of requests and the lifetime of threads.
  *
  * The Plugins panel supplies the Host form, so the page owns no second write path. A switch is saved
- * at once; the number is saved with its button.
+ * at once; a number is saved with its button.
  *
  * @module dsh-session-peers/client/ConfigurePage
  */
@@ -12,12 +12,62 @@ import { Button, Input, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { LOCALE_NAMESPACE } from './RequestModal.tsx'
+import type { LOCALE_NAMESPACE } from './locales.ts'
+import type { Translate } from './ui.tsx'
 
 /** Props the renderer binds for this page. */
 export type ConfigurePageProps = PropsRuntime<'plugins.row.config'> & PropsLocale<typeof LOCALE_NAMESPACE>
 
-const TTL = { min: 5, max: 10_080, default: 1440 } as const
+/** Limits and defaults of the Host schema. */
+const NUMBERS = {
+  requestTtlMinutes: { min: 5, max: 10_080, default: 1440 },
+  threadRetentionDays: { min: 1, max: 365, default: 30 },
+} as const
+
+type NumberKey = keyof typeof NUMBERS
+type SwitchKey = 'messaging' | 'announce' | 'fileNotices'
+
+function NumberSetting({ t, name, saved, locked, save }: {
+  readonly t: Translate
+  readonly name: NumberKey
+  readonly saved: number
+  readonly locked: boolean
+  /** Resolves to whether the Host took an answer; the draft then gives way to the value of the Host. */
+  readonly save: (key: NumberKey, next: number) => Promise<boolean>
+}) {
+  const id = useId()
+  const [draft, setDraft] = useState<string | undefined>(undefined)
+  const limits = NUMBERS[name]
+  const text = draft ?? String(saved)
+  const value = /^\d{1,5}$/.test(text.trim()) ? Number(text) : Number.NaN
+  const valid = value >= limits.min && value <= limits.max
+  return (
+    <>
+      <div className="dsh-session-peers-row">
+        <div>
+          <label className="dsh-session-peers-label" htmlFor={id}>{t(name)}</label>
+          <p className="dsh-session-peers-hint">{t(`${name}Hint`, limits)}</p>
+        </div>
+        <div className="dsh-session-peers-number">
+          <Input
+            id={id}
+            inputMode="numeric"
+            value={text}
+            disabled={locked}
+            aria-invalid={!valid}
+            onChange={(event) => { setDraft(event.target.value) }}
+          />
+          <Button
+            variant="outline"
+            disabled={locked || !valid || value === saved}
+            onClick={() => { void save(name, value).then((answered) => { if (answered) setDraft(undefined) }) }}
+          >{t('save')}</Button>
+        </div>
+      </div>
+      {valid ? null : <p className="dsh-session-peers-error" role="status">{t('invalidMinutes', limits)}</p>}
+    </>
+  )
+}
 
 /**
  * Render the page, or its one-line summary on the plugin row.
@@ -25,8 +75,6 @@ const TTL = { min: 5, max: 10_080, default: 1440 } as const
  * @returns the page.
  */
 export function ConfigurePage({ t, form, view }: ConfigurePageProps) {
-  const ttlId = useId()
-  const [draft, setDraft] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   if (view === 'summary') return <>{t('summary')}</>
@@ -36,28 +84,25 @@ export function ConfigurePage({ t, form, view }: ConfigurePageProps) {
   }
   if (state.status === 'loading') return <p className="dsh-session-peers-hint">{t('loading')}</p>
 
-  const value = state.value as { messaging?: unknown; announce?: unknown; requestTtlMinutes?: unknown } | undefined
-  const saved = typeof value?.requestTtlMinutes === 'number' ? value.requestTtlMinutes : TTL.default
-  const text = draft ?? String(saved)
-  const minutes = /^\d{1,5}$/.test(text.trim()) ? Number(text) : Number.NaN
-  const valid = minutes >= TTL.min && minutes <= TTL.max
+  const value = state.value as Partial<Record<SwitchKey | NumberKey, unknown>> | undefined
   const locked = !state.writable || busy
 
-  const save = async (key: 'messaging' | 'announce' | 'requestTtlMinutes', next: boolean | number): Promise<void> => {
+  const save = async (key: SwitchKey | NumberKey, next: boolean | number): Promise<boolean> => {
     setBusy(true)
     setError(undefined)
     try {
       // The revision this render read: a write by someone else in between is refused, not overwritten.
       const accepted = await form.mutate([{ op: 'set', path: [key], value: next }], state.revision)
-      if (key === 'requestTtlMinutes') setDraft(undefined)
       if (!accepted) setError(t('refused'))
+      return true
     } catch (failure: unknown) {
       setError(t('failed', { message: failure instanceof Error ? failure.message : String(failure) }))
+      return false
     } finally {
       setBusy(false)
     }
   }
-  const toggle = (key: 'messaging' | 'announce') => (
+  const toggle = (key: SwitchKey) => (
     <div className="dsh-session-peers-row">
       <div>
         <p className="dsh-session-peers-label">{t(key)}</p>
@@ -66,33 +111,18 @@ export function ConfigurePage({ t, form, view }: ConfigurePageProps) {
       <Switch label={t(key)} checked={value?.[key] !== false} disabled={locked} onChange={(next) => { void save(key, next) }} />
     </div>
   )
+  const number = (key: NumberKey) => {
+    const saved = value?.[key]
+    return <NumberSetting t={t} name={key} saved={typeof saved === 'number' ? saved : NUMBERS[key].default} locked={locked} save={save} />
+  }
 
   return (
     <div className="dsh-session-peers-page" aria-busy={busy}>
       {toggle('messaging')}
       {toggle('announce')}
-      <div className="dsh-session-peers-row">
-        <div>
-          <label className="dsh-session-peers-label" htmlFor={ttlId}>{t('requestTtlMinutes')}</label>
-          <p className="dsh-session-peers-hint">{t('requestTtlMinutesHint', TTL)}</p>
-        </div>
-        <div className="dsh-session-peers-number">
-          <Input
-            id={ttlId}
-            inputMode="numeric"
-            value={text}
-            disabled={locked}
-            aria-invalid={!valid}
-            onChange={(event) => { setDraft(event.target.value) }}
-          />
-          <Button
-            variant="outline"
-            disabled={locked || !valid || minutes === saved}
-            onClick={() => { void save('requestTtlMinutes', minutes) }}
-          >{t('save')}</Button>
-        </div>
-      </div>
-      {valid ? null : <p className="dsh-session-peers-error" role="status">{t('invalidMinutes', TTL)}</p>}
+      {toggle('fileNotices')}
+      {number('requestTtlMinutes')}
+      {number('threadRetentionDays')}
       {state.writable ? null : <p className="dsh-session-peers-hint">{t('readOnly')}</p>}
       {error === undefined ? null : <p className="dsh-session-peers-error" role="alert">{error}</p>}
     </div>

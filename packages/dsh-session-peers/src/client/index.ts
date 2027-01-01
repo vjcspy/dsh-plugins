@@ -1,62 +1,124 @@
 /**
- * Browser half: the consent popup on every page, and the row's configuration page.
+ * Browser half: the page "Agent Threads" with its row in the left sidebar, the tab in the right sidebar,
+ * the consent popup on every page, and the row's configuration page.
  *
- * Every contribution is a Cordis effect, so a hot unload removes them together. The popup takes all
- * its data from the plugin's own route: a Session-scoped remote call would load the target.
+ * Every contribution is a Cordis effect, so a hot unload removes them together. All data comes from the
+ * plugin's own routes: a Session-scoped remote call would load the target. The popup must work without the
+ * page and the tab, so the services that only they need are injected apart.
  *
  * @module dsh-session-peers/client
  */
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-// Type-only: the `ctx.locale`, `ctx.configForms`, `plugins.row.config`, `shell.overlay` and
-// `ctx.slots` declarations.
+// Type-only: the `ctx.locale`, `ctx.configForms`, `ctx.slots`, `ctx.layout`, `ctx.uiWorkspace` and
+// `ctx.sidebarRightTabs` declarations, and the slots this half registers into.
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { ConfigurePage } from './ConfigurePage.tsx'
-import { en, zh } from './locales.ts'
+import { ThreadsIcon } from './icons.tsx'
+import { en, LOCALE_NAMESPACE, zh } from './locales.ts'
 import type { PeersLocaleKey } from './locales.ts'
 import { RequestsStore } from './requests-store.ts'
-import { createRequestModal, LOCALE_NAMESPACE } from './RequestModal.tsx'
+import { createRequestModal } from './RequestModal.tsx'
+import { createSidebarCounter } from './SidebarRow.tsx'
 import { installStyles } from './styles.ts'
+import { ThreadsStore } from './threads-store.ts'
+import { createThreadsPage } from './ThreadsPage.tsx'
+import { createThreadsTab } from './ThreadsTab.tsx'
 
 export type { ConfigurePageProps } from './ConfigurePage.tsx'
 export type { PeersLocaleKey } from './locales.ts'
 export type { RequestModalProps } from './RequestModal.tsx'
+export type { SidebarCounterProps } from './SidebarRow.tsx'
+export type { ThreadsPageDeps, ThreadsPageProps } from './ThreadsPage.tsx'
+export type { ThreadsTabDeps, ThreadsTabProps } from './ThreadsTab.tsx'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
-    /** Copy of the popup and the configuration page. */
+    /** Copy of the page, the tab, the popup and the configuration page. */
     dshSessionPeers: PeersLocaleKey
   }
 }
 
-/** Services this half reads. */
+/** Services the popup and the configuration page read. */
 export const inject = ['slots', 'locale', 'configForms']
 
 /** Package name and row id; the row id is also the settings namespace. */
 const PLUGIN_ID = 'dsh-session-peers'
+/** Key of the page in `main`, and id of its row. */
+const PANEL_ID = PLUGIN_ID as MainPanelId
+/** After Missions (0.75). */
+const ROW_ORDER = 0.9
+/** After Debate Arena (45). */
+const GUIDE_ORDER = 50
 
 /**
- * Register the dictionaries, the stylesheet, the popup and the configuration page.
+ * Register the dictionaries, the stylesheet and every surface.
  * @param ctx - browser-side plugin context.
  */
 export function apply(ctx: ClientContext): void {
+  const t = ctx.locale.bind(LOCALE_NAMESPACE)
   ctx.effect(() => ctx.locale.register(LOCALE_NAMESPACE, { en, zh }), `${PLUGIN_ID}: dictionaries`)
   ctx.effect(() => installStyles(), `${PLUGIN_ID}: styles`)
-  const store = new RequestsStore()
-  ctx.effect(() => store.start(), `${PLUGIN_ID}: requests`)
+  const requests = new RequestsStore()
+  ctx.effect(() => requests.start(), `${PLUGIN_ID}: requests`)
   ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay', id: `${PLUGIN_ID}.request`, locale: LOCALE_NAMESPACE,
-  }, createRequestModal(store))), `${PLUGIN_ID}: popup`)
+  }, createRequestModal(requests))), `${PLUGIN_ID}: popup`)
   ctx.effect(
     () => ctx.configForms.whileServed([PLUGIN_ID], () => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
       name: 'plugins.row.config',
       key: `${PLUGIN_ID}#${PLUGIN_ID}`,
       locale: LOCALE_NAMESPACE,
     }, ConfigurePage))),
-    `${PLUGIN_ID}: page`,
+    `${PLUGIN_ID}: configuration page`,
   )
+
+  const store = new ThreadsStore()
+  let openPage = (): void => {}
+  ctx.inject(['layout', 'uiWorkspace'], (inner) => {
+    const { layout, uiWorkspace } = inner
+    const page = createThreadsPage({
+      store,
+      requests,
+      settings: ctx.configForms.get(PLUGIN_ID),
+      openSession: (id) => { uiWorkspace.openSession(id as SessionId) },
+    })
+    inner.effect(() => inner.slots.inject('main', () => {
+      const dispose = inner.slots.register({ name: 'main', key: PANEL_ID, locale: LOCALE_NAMESPACE }, page)
+      openPage = () => { layout.selectPanel(PANEL_ID) }
+      return () => {
+        openPage = () => {}
+        // Leave first: a selected panel whose key is gone would leave the main column empty.
+        if (layout.panelInfo.getSnapshot().activePanelId === PANEL_ID) layout.selectPanel(null)
+        dispose()
+      }
+    }), `${PLUGIN_ID}: page`)
+    inner.effect(() => inner.slots.inject('sidebar.panellist', () => inner.slots.register({
+      name: 'sidebar.panellist', id: PANEL_ID, order: ROW_ORDER, label: () => t('pageTitle'), locale: LOCALE_NAMESPACE,
+    }, ThreadsIcon)), `${PLUGIN_ID}: sidebar row`)
+    inner.effect(() => inner.slots.inject('sidebar.panellist.trailing', () => inner.slots.register({
+      name: 'sidebar.panellist.trailing', id: PANEL_ID, locale: LOCALE_NAMESPACE,
+    }, createSidebarCounter(requests))), `${PLUGIN_ID}: sidebar counter`)
+  })
+  ctx.inject(['sidebarRightTabs'], (inner) => {
+    inner.effect(() => inner.sidebarRightTabs.register({
+      id: PLUGIN_ID,
+      kind: PLUGIN_ID,
+      title: () => t('pageTitle'),
+      guide: [{
+        id: 'threads', order: GUIDE_ORDER, icon: ThreadsIcon, title: () => t('pageTitle'), description: () => t('pageDescription'),
+      }],
+    }), `${PLUGIN_ID}: tab kind`)
+    inner.effect(() => inner.slots.inject('sidebar.right.pane.tab', () => inner.slots.register({
+      name: 'sidebar.right.pane.tab', key: PLUGIN_ID, locale: LOCALE_NAMESPACE,
+    }, createThreadsTab({ store, requests, openPage: () => { openPage() } }))), `${PLUGIN_ID}: tab`)
+  })
 }
