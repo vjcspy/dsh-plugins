@@ -163,6 +163,12 @@ export const ago = (t: Translate, at: number, now: number): string =>
   now - at < 60_000 ? t('timeNow') : t('timeAgo', { time: duration(t, at, now) })
 
 /**
+ * @param path - path or label of a file.
+ * @returns its last part.
+ */
+export const baseName = (path: string): string => path.split('/').at(-1) ?? path
+
+/**
  * @param at - a moment.
  * @param now - the current one.
  * @returns the time of day, with the date when it was not today.

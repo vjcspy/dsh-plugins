@@ -21,7 +21,7 @@ import type { RequestsStore } from './requests-store.ts'
 import { matchingThreads, ThreadList } from './ThreadList.tsx'
 import { newThread, PAGE, useKeptScroll, useThreads } from './threads-store.ts'
 import type { Place, ThreadsStore, View } from './threads-store.ts'
-import { activityText, asAuthor, Empty, titleOf, UiProvider, useUi } from './ui.tsx'
+import { activityText, asAuthor, baseName, Empty, titleOf, UiProvider, useUi } from './ui.tsx'
 import { WaitingView } from './WaitingView.tsx'
 
 /** Longest title the Host takes. */
@@ -181,7 +181,7 @@ function Page({ store, requests, settings, openSession }: ThreadsPageDeps) {
     const thread = newThread(file.path)
     if (!store.getSnapshot().drafts.has(thread)) {
       store.edit(thread, {
-        title: t('askTitle', { file: file.label.split('/').at(-1) ?? file.label }).slice(0, MAX_TITLE),
+        title: t('askTitle', { file: baseName(file.label) }).slice(0, MAX_TITLE),
         files: [{ path: file.path, label: file.label }],
         to: new Map(file.writers.map(({ session }) => [session.id, true])),
       })

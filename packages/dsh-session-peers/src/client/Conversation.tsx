@@ -6,9 +6,9 @@
  */
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ComponentType } from 'react'
+import type { ComponentType, RefObject } from 'react'
 import {
-  Button, IconChevronLeftOutlineRegular, IconChevronUpOutlineRegular, IconClockOutlineRegular, IconEyeOutlineRegular,
+  Button, IconChevronLeftOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconClockOutlineRegular, IconEyeOutlineRegular,
   IconWarningOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -19,7 +19,7 @@ import { WokeIcon } from './icons.tsx'
 import type { PeersLocaleKey } from './locales.ts'
 import { isNewThread, stateKey, useThreads } from './threads-store.ts'
 import type { ThreadsStore } from './threads-store.ts'
-import { clock, counted, duration, nameOf, Pending, PeerText, titleOf, useUi } from './ui.tsx'
+import { baseName, clock, counted, duration, nameOf, Pending, PeerText, titleOf, useUi } from './ui.tsx'
 
 /** Distance to the end, in pixels, that still counts as being there. */
 const AT_END_PX = 24
@@ -103,7 +103,7 @@ const Post = memo(function Post({ post }: { readonly post: PostView }) {
       )}
       {post.concerned.map(({ session, file, time }) => (
         <p key={`${session.id} ${file.path}`} className="dsh-session-peers-event" title={file.path}>
-          {t('wroteBefore', { name: titleOf(t, session), file: file.label, time: duration(t, time, post.time) })}
+          {t('wroteBefore', { name: titleOf(t, session), file: baseName(file.label), time: duration(t, time, post.time) })}
         </p>
       ))}
       {post.change === null ? null : <p className="dsh-session-peers-event">{t(post.change === 'resolved' ? 'resolvedBy' : 'reopenedBy', { name })}</p>}
@@ -121,6 +121,19 @@ function firstNewIndex({ posts, thread }: ThreadPayload): number {
   return posts.findLastIndex(({ author }) => author.kind === 'agent' && --left === 0)
 }
 
+type Side = 'above' | 'below'
+
+/** Leads to the first new post that is out of sight. */
+function JumpRow({ side, row, onClick }: { readonly side: Side; readonly row?: RefObject<HTMLDivElement | null>; readonly onClick: () => void }) {
+  const { t } = useUi()
+  const Icon = side === 'above' ? IconChevronUpOutlineRegular : IconChevronDownOutlineRegular
+  return (
+    <div ref={row} className="dsh-session-peers-jump" data-side={side}>
+      <Button className="dsh-session-peers-btn" size="sm" icon={<Icon size={14} />} onClick={onClick}>{t(side === 'above' ? 'unreadAbove' : 'unreadBelow')}</Button>
+    </div>
+  )
+}
+
 function Posts({ store, surface, payload }: { readonly store: ThreadsStore; readonly surface: string; readonly payload: ThreadPayload }) {
   const { t } = useUi()
   const { posts, before, thread } = payload
@@ -129,12 +142,13 @@ function Posts({ store, surface, payload }: { readonly store: ThreadsStore; read
   const scrollKey = `${surface} conversation`
   /** Distance from the end; the end is what stays in place when older posts come in above. */
   const distance = useRef(store.scroll.get(scrollKey) ?? 0)
-  const jump = useRef<HTMLDivElement>(null)
-  const jumpHeight = useRef(0)
+  const rowAbove = useRef<HTMLDivElement>(null)
+  const rowHeight = useRef(0)
   /** `seq` of the newest post at the moment the first new one was on screen: up to there the Human reads downwards. */
   const readable = useRef(0)
   const current = useRef(payload)
-  const [isNewAbove, setIsNewAbove] = useState(false)
+  /** Where the first new post is, when none of it is on screen. */
+  const [side, setSide] = useState<Side | undefined>(undefined)
   const [loading, setLoading] = useState(false)
   const firstId = posts[0]?.id
   const last = posts.at(-1)
@@ -162,7 +176,7 @@ function Posts({ store, surface, payload }: { readonly store: ThreadsStore; read
     const items = [...root.querySelectorAll('[data-post]')].map(item => item.getBoundingClientRect())
     const start = items[Math.max(first, 0)]?.top
     if (first === posts.length || start === undefined) {
-      setIsNewAbove(false)
+      setSide(undefined)
       return
     }
     const firstNew = posts[first]
@@ -176,7 +190,10 @@ function Posts({ store, surface, payload }: { readonly store: ThreadsStore; read
       const last = posts[items.findLastIndex(item => item.bottom <= bottom + 1)]
       if (last !== undefined && last.seq >= firstNew.seq) void store.markSeen(thread.id, Math.min(last.seq, readable.current))
     }
-    setIsNewAbove(!isReading && start < top)
+    // At the end the list is about to follow the new post, so a row would only flash.
+    const isBelow = start >= bottom && distance.current > AT_END_PX
+    if (isReading) setSide(undefined)
+    else setSide(start < top ? 'above' : isBelow ? 'below' : undefined)
   }, [store])
 
   useLayoutEffect(() => {
@@ -187,11 +204,11 @@ function Posts({ store, surface, payload }: { readonly store: ThreadsStore; read
   useEffect(look, [look, payload])
 
   useLayoutEffect(() => {
-    // The row takes its height from the posts; what the Human reads must not move.
-    const height = jump.current?.offsetHeight ?? 0
-    if (scroller.current !== null) scroller.current.scrollTop += height - jumpHeight.current
-    jumpHeight.current = height
-  }, [isNewAbove])
+    // The row above pushes the posts down; what the Human reads must not move.
+    const height = rowAbove.current?.offsetHeight ?? 0
+    if (scroller.current !== null) scroller.current.scrollTop += height - rowHeight.current
+    rowHeight.current = height
+  }, [side])
 
   useLayoutEffect(() => {
     const element = scroller.current
@@ -231,13 +248,7 @@ function Posts({ store, surface, payload }: { readonly store: ThreadsStore; read
 
   return (
     <>
-      {isNewAbove
-        ? (
-          <div ref={jump} className="dsh-session-peers-jump">
-            <Button className="dsh-session-peers-btn" size="sm" icon={<IconChevronUpOutlineRegular size={14} />} onClick={showFirstNew}>{t('unreadAbove')}</Button>
-          </div>
-        )
-        : null}
+      {side === 'above' ? <JumpRow side={side} row={rowAbove} onClick={showFirstNew} /> : null}
       <div ref={scroller} className="dsh-session-peers-posts" role="log" aria-label={thread.title} tabIndex={0} onScroll={onScroll}>
         <div ref={content}>
           {before === null
@@ -254,6 +265,7 @@ function Posts({ store, surface, payload }: { readonly store: ThreadsStore; read
           ))}
         </div>
       </div>
+      {side === 'below' ? <JumpRow side={side} onClick={showFirstNew} /> : null}
     </>
   )
 }
@@ -265,14 +277,8 @@ function ThreadHeader({ store, thread, onBack }: { readonly store: ThreadsStore;
   return (
     <header className="dsh-session-peers-conversation-head">
       <BackButton onBack={onBack} />
-      <h2>{thread.title}</h2>
-      <div className="dsh-session-peers-meta">
-        <span className="dsh-session-peers-tag" data-tone={isOpen ? 'open' : undefined}>{t(thread.state)}</span>
-        <Avatars authors={thread.participants} />
-        {thread.files.slice(0, MAX_FILES).map(({ path, label }) => <span key={path} className="dsh-session-peers-chip" title={path}>{label}</span>)}
-        {thread.files.length > MAX_FILES
-          ? <span className="dsh-session-peers-chip" title={thread.files.map(({ path }) => path).join('\n')}>+{thread.files.length - MAX_FILES}</span>
-          : null}
+      <div className="dsh-session-peers-heading">
+        <h2>{thread.title}</h2>
         <Button
           className="dsh-session-peers-btn dsh-session-peers-resolve"
           size="sm"
@@ -280,6 +286,14 @@ function ThreadHeader({ store, thread, onBack }: { readonly store: ThreadsStore;
           disabled={change.sending}
           onClick={() => { void store.setResolved(thread.id, isOpen) }}
         >{t(isOpen ? 'resolve' : 'reopen')}</Button>
+      </div>
+      <div className="dsh-session-peers-meta">
+        <span className="dsh-session-peers-tag" data-tone={isOpen ? 'open' : undefined}>{t(thread.state)}</span>
+        <Avatars authors={thread.participants} />
+        {thread.files.slice(0, MAX_FILES).map(({ path, label }) => <span key={path} className="dsh-session-peers-chip" title={path}>{label}</span>)}
+        {thread.files.length > MAX_FILES
+          ? <span className="dsh-session-peers-chip" title={thread.files.map(({ path }) => path).join('\n')}>+{thread.files.length - MAX_FILES}</span>
+          : null}
       </div>
       {change.failure === undefined
         ? null
