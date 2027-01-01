@@ -5,7 +5,7 @@
  * @module dsh-session-peers/client/Conversation
  */
 
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ComponentType } from 'react'
 import {
   Button, IconChevronLeftOutlineRegular, IconChevronUpOutlineRegular, IconClockOutlineRegular, IconEyeOutlineRegular,
@@ -112,22 +112,13 @@ const Post = memo(function Post({ post }: { readonly post: PostView }) {
 })
 
 /**
- * Find how far the Human has read, without a gap.
- * @returns the last post after which nothing new was skipped, and the first new one that was not on screen yet.
+ * @returns index of the first post that is new to the Human: the number of posts when there is none, and -1
+ * when it is on an older page.
  */
-function readUpTo({ posts, thread }: ThreadPayload, shown: ReadonlySet<string>): { seq?: number; next?: string } {
-  let start = posts.length
-  for (let left = thread.unread; left > 0; start--) {
-    const post = posts[start - 1]
-    // The first new post is on an older page.
-    if (post === undefined) return {}
-    if (post.author.kind === 'agent') left--
-  }
-  const fresh = posts.slice(start)
-  const gap = fresh.findIndex(({ id, author }) => author.kind === 'agent' && !shown.has(id))
-  const last = gap === -1 ? fresh.at(-1) : fresh[gap - 1]
-  const next = gap === -1 ? undefined : fresh[gap]
-  return { ...last === undefined ? {} : { seq: last.seq }, ...next === undefined ? {} : { next: next.id } }
+function firstNewIndex({ posts, thread }: ThreadPayload): number {
+  let left = thread.unread
+  if (left === 0) return posts.length
+  return posts.findLastIndex(({ author }) => author.kind === 'agent' && --left === 0)
 }
 
 function Posts({ store, surface, payload }: { readonly store: ThreadsStore; readonly surface: string; readonly payload: ThreadPayload }) {
@@ -138,8 +129,12 @@ function Posts({ store, surface, payload }: { readonly store: ThreadsStore; read
   const scrollKey = `${surface} conversation`
   /** Distance from the end; the end is what stays in place when older posts come in above. */
   const distance = useRef(store.scroll.get(scrollKey) ?? 0)
-  const shown = useRef(new Set<string>())
-  const [unreadAbove, setUnreadAbove] = useState<string | undefined>(undefined)
+  const jump = useRef<HTMLDivElement>(null)
+  const jumpHeight = useRef(0)
+  /** `seq` of the newest post at the moment the first new one was on screen: up to there the Human reads downwards. */
+  const readable = useRef(0)
+  const current = useRef(payload)
+  const [isNewAbove, setIsNewAbove] = useState(false)
   const [loading, setLoading] = useState(false)
   const firstId = posts[0]?.id
   const last = posts.at(-1)
@@ -158,6 +153,46 @@ function Posts({ store, surface, payload }: { readonly store: ThreadsStore; read
     if (scroller.current !== null) scroller.current.scrollTop = scroller.current.scrollHeight
   }, [last])
 
+  // Positions instead of an IntersectionObserver: that one reports nothing about a post a quick scroll skipped.
+  const look = useCallback((): void => {
+    const root = scroller.current
+    if (root === null || root.clientHeight === 0 || document.visibilityState !== 'visible') return
+    const { posts, thread } = current.current
+    const first = firstNewIndex(current.current)
+    const items = [...root.querySelectorAll('[data-post]')].map(item => item.getBoundingClientRect())
+    const start = items[Math.max(first, 0)]?.top
+    if (first === posts.length || start === undefined) {
+      setIsNewAbove(false)
+      return
+    }
+    const firstNew = posts[first]
+    // One pixel more, because scroll positions are rounded.
+    const { top, bottom } = root.getBoundingClientRect()
+    if (firstNew !== undefined && start >= top - 1 && start < bottom) readable.current = posts.at(-1)?.seq ?? 0
+    // Posts that came later have a first new one of their own, which must be on screen too.
+    const isReading = firstNew !== undefined && firstNew.seq <= readable.current
+    if (isReading) {
+      // The end of a post counts, so that a long one is not read before the Human got there.
+      const last = posts[items.findLastIndex(item => item.bottom <= bottom + 1)]
+      if (last !== undefined && last.seq >= firstNew.seq) void store.markSeen(thread.id, Math.min(last.seq, readable.current))
+    }
+    setIsNewAbove(!isReading && start < top)
+  }, [store])
+
+  useLayoutEffect(() => {
+    // Before the observer below can run: it must not look at new posts with the old list.
+    current.current = payload
+  }, [payload])
+
+  useEffect(look, [look, payload])
+
+  useLayoutEffect(() => {
+    // The row takes its height from the posts; what the Human reads must not move.
+    const height = jump.current?.offsetHeight ?? 0
+    if (scroller.current !== null) scroller.current.scrollTop += height - jumpHeight.current
+    jumpHeight.current = height
+  }, [isNewAbove])
+
   useLayoutEffect(() => {
     const element = scroller.current
     if (element === null || content.current === null) return
@@ -165,35 +200,23 @@ function Posts({ store, surface, payload }: { readonly store: ThreadsStore; read
     const observer = new ResizeObserver(() => {
       if (distance.current <= AT_END_PX) element.scrollTop = element.scrollHeight
       else if (element.clientHeight > 0) distance.current = element.scrollHeight - element.clientHeight - element.scrollTop
+      look()
     })
     observer.observe(element)
     observer.observe(content.current)
-    return () => { observer.disconnect() }
-  }, [])
-
-  useEffect(() => {
-    const root = scroller.current
-    if (root === null) return
-    const observer = new IntersectionObserver((entries) => {
-      if (document.visibilityState !== 'visible') return
-      for (const { isIntersecting, target } of entries) {
-        if (isIntersecting && target instanceof HTMLElement && target.dataset['end'] !== undefined) shown.current.add(target.dataset['end'])
-      }
-      const { seq, next } = readUpTo(payload, shown.current)
-      if (seq !== undefined) void store.markSeen(thread.id, seq)
-      const target = next === undefined ? null : root.querySelector(`[data-end="${CSS.escape(next)}"]`)
-      setUnreadAbove(target !== null && target.getBoundingClientRect().top < root.getBoundingClientRect().top ? next : undefined)
-    }, { root })
-    // The end of a post counts, so that a long one is not read before the Human got there.
-    for (const end of root.querySelectorAll('[data-end]')) observer.observe(end)
-    return () => { observer.disconnect() }
-  }, [store, thread.id, payload])
+    document.addEventListener('visibilitychange', look)
+    return () => {
+      observer.disconnect()
+      document.removeEventListener('visibilitychange', look)
+    }
+  }, [look])
 
   const onScroll = (): void => {
     const element = scroller.current
     if (element === null || element.clientHeight === 0) return
     distance.current = element.scrollHeight - element.clientHeight - element.scrollTop
     store.scroll.set(scrollKey, distance.current)
+    look()
   }
   const loadOlder = async (): Promise<void> => {
     setLoading(true)
@@ -201,34 +224,37 @@ function Posts({ store, surface, payload }: { readonly store: ThreadsStore; read
     setLoading(false)
   }
 
+  const showFirstNew = (): void => {
+    const first = posts[Math.max(firstNewIndex(payload), 0)]
+    if (first !== undefined) scroller.current?.querySelector(`[data-post="${CSS.escape(first.id)}"]`)?.scrollIntoView({ block: 'start' })
+  }
+
   return (
-    <div ref={scroller} className="dsh-session-peers-posts" role="log" aria-label={thread.title} tabIndex={0} onScroll={onScroll}>
-      {unreadAbove === undefined
-        ? null
-        : (
-          <Button
-            className="dsh-session-peers-btn dsh-session-peers-jump"
-            variant="outline"
-            icon={<IconChevronUpOutlineRegular size={14} />}
-            onClick={() => { scroller.current?.querySelector(`[data-post="${CSS.escape(unreadAbove)}"]`)?.scrollIntoView({ block: 'start' }) }}
-          >{t('unreadAbove')}</Button>
-        )}
-      <div ref={content}>
-        {before === null
-          ? null
-          : (
-            <Button className="dsh-session-peers-btn dsh-session-peers-older" variant="outline" disabled={loading} onClick={() => { void loadOlder() }}>
-              {t(loading ? 'loadingData' : 'olderPosts')}
-            </Button>
-          )}
-        {posts.map(post => (
-          <div key={post.id} data-post={post.id}>
-            <Post post={post} />
-            <i className="dsh-session-peers-end" data-end={post.id} />
+    <>
+      {isNewAbove
+        ? (
+          <div ref={jump} className="dsh-session-peers-jump">
+            <Button className="dsh-session-peers-btn" size="sm" icon={<IconChevronUpOutlineRegular size={14} />} onClick={showFirstNew}>{t('unreadAbove')}</Button>
           </div>
-        ))}
+        )
+        : null}
+      <div ref={scroller} className="dsh-session-peers-posts" role="log" aria-label={thread.title} tabIndex={0} onScroll={onScroll}>
+        <div ref={content}>
+          {before === null
+            ? null
+            : (
+              <Button className="dsh-session-peers-btn dsh-session-peers-older" variant="outline" disabled={loading} onClick={() => { void loadOlder() }}>
+                {t(loading ? 'loadingData' : 'olderPosts')}
+              </Button>
+            )}
+          {posts.map(post => (
+            <div key={post.id} data-post={post.id}>
+              <Post post={post} />
+            </div>
+          ))}
+        </div>
       </div>
-    </div>
+    </>
   )
 }
 

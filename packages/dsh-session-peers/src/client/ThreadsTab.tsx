@@ -13,7 +13,7 @@ import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots
 import { FlowRow } from './AgentView.tsx'
 import { Conversation } from './Conversation.tsx'
 import { LeaveIcon } from './icons.tsx'
-import type { LOCALE_NAMESPACE } from './locales.ts'
+import type { LOCALE_NAMESPACE, PeersLocaleKey } from './locales.ts'
 import { isConfirmation, useRequests } from './requests-store.ts'
 import type { Decision, RequestsStore } from './requests-store.ts'
 import { matchingThreads, ThreadList } from './ThreadList.tsx'
@@ -31,6 +31,10 @@ export interface ThreadsTabDeps {
 
 /** Props the renderer binds for the tab. */
 export type ThreadsTabProps = PropsRuntime<'sidebar.right.pane.tab'> & PropsLocale<typeof LOCALE_NAMESPACE>
+
+const EMPTY_KEY = {
+  open: 'noSessionOpenThreads', resolved: 'noSessionResolvedThreads', all: 'noSessionThreads',
+} as const satisfies Record<Place['filter'], PeersLocaleKey>
 
 const concerns = (decision: Decision, session: string): boolean =>
   decision.target.id === session || (!isConfirmation(decision) && decision.sender.id === session)
@@ -97,7 +101,7 @@ function Tab({ store, requests, openPage, session }: ThreadsTabDeps & { readonly
               failure={failure}
               place={place}
               current={undefined}
-              emptyKey="noSessionThreads"
+              emptyKey={EMPTY_KEY[place.filter]}
               onFilter={(filter) => { go({ filter }) }}
               onOpen={openThread}
               onNew={startThread}

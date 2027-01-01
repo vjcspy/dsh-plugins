@@ -120,7 +120,7 @@ function AgentRows({ agents, current, onOpen }: {
       <Avatar who={asAuthor(agent)} activity={agent.activity} />
       <span>
         <b>{titleOf(t, agent)}</b>
-        <small>{activityText(t, agent, now)}</small>
+        <small title={activityText(t, agent, now)}>{activityText(t, agent, now)}</small>
       </span>
     </button>
   ))

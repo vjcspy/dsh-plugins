@@ -25,7 +25,7 @@ export function createSidebarCounter(store: RequestsStore) {
     // The collapsed rail has room for one number; a decision comes before news.
     const isUnreadShown = unread > 0 && (wide || due === 0)
     return (
-      <span className="dsh-session-peers-counter">
+      <span className="dsh-session-peers-counter" data-rail={!wide}>
         {due === 0 ? null : <span className="dsh-session-peers-count" data-tone="due" aria-hidden="true">{due}</span>}
         {isUnreadShown ? <span className="dsh-session-peers-count" data-tone="new" aria-hidden="true">{unread}</span> : null}
         <span className="dsh-session-peers-hidden">

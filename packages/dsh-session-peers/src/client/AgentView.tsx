@@ -4,7 +4,7 @@
  * @module dsh-session-peers/client/AgentView
  */
 
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Button, extractMarkdownPlainText, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AgentView as Agent, DeliveryState, FlowEntry } from '../types.ts'
 import { Avatar } from './Avatar.tsx'
@@ -15,8 +15,8 @@ import type { Place, ThreadsStore } from './threads-store.ts'
 import { activityText, asAuthor, clock, Empty, nameOf, PeerText, Pending, titleOf, useUi } from './ui.tsx'
 import type { Translate } from './ui.tsx'
 
-/** Longer texts are cut until the Human asks for all of it. */
-const CUT_AT = 400
+/** More than three lines can hold; the rest of a long text stays out of the document until it is opened. */
+const PREVIEW_LENGTH = 800
 
 /** A message that arrived needs no mark. */
 const STATE_TAG = {
@@ -40,6 +40,22 @@ function headingOf(t: Translate, { direction, thread, author, deliveries }: Flow
   return t('flowTo', { name: deliveries.map(({ session }) => titleOf(t, session)).join(', ') })
 }
 
+/** The beginning of a message as one paragraph of at most three lines. */
+function Preview({ text, onCut }: { readonly text: string; readonly onCut: (isCut: boolean) => void }) {
+  const paragraph = useRef<HTMLParagraphElement>(null)
+  const plain = extractMarkdownPlainText(text).replace(/\s+/g, ' ').trim()
+  const isLong = plain.length > PREVIEW_LENGTH
+  useEffect(() => {
+    const element = paragraph.current
+    if (element === null) return
+    // How much three lines hold depends on the width.
+    const observer = new ResizeObserver(() => { onCut(isLong || element.scrollHeight > element.clientHeight) })
+    observer.observe(element)
+    return () => { observer.disconnect() }
+  }, [isLong, onCut])
+  return <p ref={paragraph} className="dsh-session-peers-preview">{isLong ? plain.slice(0, PREVIEW_LENGTH) : plain}</p>
+}
+
 /**
  * Render one message that an agent sent or received.
  * @param props.entry - the message.
@@ -49,8 +65,8 @@ function headingOf(t: Translate, { direction, thread, author, deliveries }: Flow
 export function FlowRow({ entry, onOpenThread }: { readonly entry: FlowEntry; readonly onOpenThread: (id: string) => void }) {
   const { t, now } = useUi()
   const [whole, setWhole] = useState(false)
+  const [isCut, setIsCut] = useState(false)
   const { direction, thread, text } = entry
-  const plain = extractMarkdownPlainText(text)
   const tags = new Set(entry.deliveries.flatMap(({ state }) => STATE_TAG[state] ?? []))
   const Icon = direction === 'sent' ? SentIcon : ReceivedIcon
   return (
@@ -61,8 +77,8 @@ export function FlowRow({ entry, onOpenThread }: { readonly entry: FlowEntry; re
           ? <b>{headingOf(t, entry)}</b>
           : <button type="button" onClick={() => { onOpenThread(thread.id) }}>{headingOf(t, entry)}</button>}
         {entry.copy ? <p className="dsh-session-peers-copy">{t('flowCopy')}</p> : null}
-        {whole ? <PeerText text={text} /> : <p>{plain.length > CUT_AT ? `${plain.slice(0, CUT_AT)}…` : plain}</p>}
-        {plain.length > CUT_AT
+        {whole ? <PeerText text={text} /> : <Preview text={text} onCut={setIsCut} />}
+        {isCut
           ? <button type="button" className="dsh-session-peers-more" aria-expanded={whole} onClick={() => { setWhole(!whole) }}>{t(whole ? 'showLess' : 'showAll')}</button>
           : null}
       </div>
