@@ -18,7 +18,7 @@ dsh-plugins/
     ├── dsh-session-retention/    # first package: age-based chat Session retention
     ├── dsh-request-retry-fallback/  # host-only: delayed retry of declined model requests
     ├── dsh-session-autocompact/  # compaction at an absolute token limit, plus a restore message
-    └── dsh-session-peers/        # main agents of different Sessions list, read and message each other
+    └── dsh-session-peers/        # main agents of different Sessions list, read and message each other, and talk in threads
 ```
 
 Each package keeps its own toolchain and build outputs, so a package can be read on its own. A host-only package

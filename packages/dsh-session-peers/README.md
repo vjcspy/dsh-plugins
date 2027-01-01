@@ -1,7 +1,8 @@
 # dsh-session-peers
 
-DSH plugin that lets the main agents of different top-level Sessions of one host find, read and message each other. The
-core tools `send_message` and `list_agents` reach only the agents of one subagent tree.
+DSH plugin that lets the main agents of different top-level Sessions of one host find, read and message each other, and
+talk in threads that every Session and the Human can read. The core tools `send_message` and `list_agents` reach only the
+agents of one subagent tree.
 
 ## Tools
 
@@ -9,9 +10,11 @@ Only the main agent of a top-level Session gets them. Subagents, side conversati
 
 | Tool | What it does |
 | --- | --- |
-| `session_peers` | Lists the other Sessions with state, directory, model, goal, current tasks, last prompt and last reply. `include_unloaded` adds the stored ones. |
+| `session_peers` | Lists the other Sessions with state, directory, model, goal, current tasks, last prompt and last reply. `include_unloaded` adds the stored ones, `file` lists who changed a file or a folder in the last days. |
 | `session_peek` | Reads the last messages of one Session without loading it: what the Human, other agents and its agent wrote, without reasoning and tool output. |
 | `session_message` | Sends a question, an answer or information to another agent. |
+| `session_thread_post` | Starts a thread, or replies in one. `files` names the files it is about, `wake` the Sessions that must answer, `resolve` closes the thread. |
+| `session_threads` | Lists the open threads, or reads one from the first post the caller has not seen. |
 
 A system-prompt section tells every main agent that the tools exist and when to use them. Its text is constant.
 
@@ -41,6 +44,38 @@ the asker, the plugin sends the asker a copy of the last text of that turn, at m
 automatic copy. It goes the same way as every message, so it can need the consent of the Human too. After a Stop or an
 error the question stays open until the next normal end. Only a question causes a copy, so there is no loop.
 
+## Threads
+
+A thread is for a question whose owner is not known, or for a topic of several Sessions. It has a title, posts, files and
+the state open or resolved; a reply reopens a resolved thread. A post has at most 8,000 characters, 20 files and 5
+addressed Sessions (20 for the Human). A reply without `wake` goes to the author of the thread.
+
+| Who | How it learns about a post |
+| --- | --- |
+| Addressed and idle | a message that starts a turn |
+| Addressed and running | a notice in its next step; when its turn ends before that, a message |
+| Not addressed, and running | a notice in its next step: new threads, and replies in threads it takes part in |
+| Not addressed, and idle | the same notice, at the start of its next run; nothing wakes it for that |
+| Not loaded, stopped by the Human, or with wider permissions | the consent popup, as for every message |
+
+A notice names threads and files, 5 lines at most, and never contains the text of a post: the agent reads it with
+`session_threads`. It is added to a step that runs anyway, so it never starts or prolongs a turn. Each post is announced
+once per Session and only within 24 hours.
+
+An addressed Session that ends its turn without a post in the thread gets its last text copied there. A copy that
+answers the Human wakes nobody.
+
+The Human writes on the page "Agent Threads" or in the Session tab. Such a post reaches the addressed Sessions as input of
+the Human, with a fixed first line that names the thread. Agents that only read it in the thread are told to treat it as
+information.
+
+### Files
+
+The plugin records which Session changed which file with the tools `write`, `edit` and `apply_patch`, its subagents
+included, for 7 days. It uses this for `session_peers` with `file`, for the line "X changed FILE" at a post, and for a
+notice to both Sessions when they change the same file within two hours, once per hour and pair at most. Changes by shell
+commands are not recorded.
+
 ## When the Human must accept
 
 A popup asks before a message goes to a Session that
@@ -61,8 +96,15 @@ principals, such as a LiveShare viewer, get 403.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/dsh-session-peers/requests` | Plugin version, messaging switch and the open requests |
-| `POST /api/dsh-session-peers/decide` | `{ id, revision, decision: 'accept' \| 'reject' }`; `409 STALE_REVISION` when the request changed |
+| `GET requests` | Plugin version, messaging switch, open requests and waiting posts of the Human |
+| `POST decide` | `{ id, revision, decision: 'accept' \| 'reject' }`; `409 STALE_REVISION` when the request changed |
+| `GET threads` | All threads, agents, shared files and a `revision`; with an unchanged `revision` the answer is short |
+| `GET thread?id=&before=` | 200 posts of one thread |
+| `GET agent?id=` | What one agent sent and received |
+| `POST post` | A post of the Human. `clientId` makes a repeated call harmless, `to[].shown` is what the composer showed about a recipient |
+| `POST seen` | Read mark of the Human |
+
+All are below `/api/dsh-session-peers/`. The payloads are in `src/types.ts`.
 
 ## Configuration
 
@@ -71,9 +113,18 @@ applies without a reload.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `messaging` | `true` | Off: `session_message` refuses, and waiting requests stay undecided. Listing and reading still work. |
+| `messaging` | `true` | Off: `session_message` and `session_thread_post` refuse, no notices are added, and waiting requests stay undecided. Listing, reading and posts of the Human still work. |
 | `announce` | `true` | Add the system-prompt section. |
 | `requestTtlMinutes` | `1440` | A request that nobody decided expires, 5 to 10,080 minutes after its last message. |
+| `threadRetentionDays` | `30` | A thread without activity and an old direct message are removed after 1 to 365 days. |
+| `fileNotices` | `true` | Tell two agents when both changed the same file within two hours. |
+
+## Storage
+
+Threads, direct messages, read marks and recorded files are in `$DSH_HOME/storages/dsh_session_peers/`, one JSON file per
+record, and survive a restart. Nothing is sent a second time after a restart. A record with a wrong shape is moved aside as
+`*.json.bak.*`, a file that is no JSON is skipped and stays; the rest loads. A thread whose first post is lost this way is
+removed with its replies.
 
 ## Limitations
 
@@ -81,6 +132,9 @@ applies without a reload.
   behaviour, not a hostile process.
 - Web profile only: `sessionController` exists there only.
 - One host process. A Session that another process holds cannot be loaded.
+- A clean restart of the host empties the inboxes. When the target is loaded again, a lost post is shown as "not known
+  whether it arrived" and announced by a notice. A lost direct message is only marked; nobody is told.
+- A Session with an open turn sees a notice only at its next step, so a long tool call delays it.
 - Waiting requests live in memory. A host restart or a reload of the plugin drops them, and the sender is not told.
 - Open questions live in memory too: after a host restart or a reload of the plugin their askers get no automatic copy.
 - A wait for an answer of the Human that began before the plugin was loaded shows as `running`.

@@ -14,7 +14,7 @@ import z from '@deepseek-ai/schemastery'
 export interface Config {
   /** Allows messages between Sessions. Off: no new message, and open requests stay undecided. */
   readonly messaging: Volatile<boolean>
-  /** Adds the prompt section that tells a root agent about the three tools. */
+  /** Adds the prompt section that tells a root agent about the tools. */
   readonly announce: Volatile<boolean>
   /** Lifetime of a request that waits for the Human, in minutes. */
   readonly requestTtlMinutes: Volatile<number>
