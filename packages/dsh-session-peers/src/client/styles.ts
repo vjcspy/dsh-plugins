@@ -2,6 +2,10 @@
  * Stylesheet of every surface. Only `--dsw-alias-*` theme tokens, with one exception: the hue of an avatar
  * follows from the Session id.
  *
+ * The stylesheet of the core comes later in the document. A rule on an element that a core component
+ * styles itself therefore needs two classes, and a general rule for elements uses `:where()`, so that it
+ * never reaches into a core component.
+ *
  * @module dsh-session-peers/client/styles
  */
 
@@ -13,12 +17,12 @@ const LINK_TEXT = 'color-mix(in srgb, var(--dsw-alias-link) 80%, var(--dsw-alias
 const MONO = 'var(--ds-font-family-code)'
 
 const SHARED = `
-.dsh-session-peers-dialog { width: min(640px, 100%); max-height: 100%; }
+.dsh-session-peers-dialog.dsh-session-peers-dialog { width: min(640px, 100%); max-height: 100%; }
 .dsh-session-peers-content { min-height: 0; overflow-y: auto; }
 .dsh-session-peers-dialog-actions { display: flex; flex-direction: row-reverse; gap: 8px; }
 .dsh-session-peers-waiting { position: absolute; right: 16px; bottom: 16px; }
 .dsh-session-peers-body { display: flex; flex-direction: column; gap: 12px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); }
-.dsh-session-peers-body p { margin: 0; }
+.dsh-session-peers-body > p { margin: 0; }
 .dsh-session-peers-who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .dsh-session-peers-who b { font-weight: 600; overflow-wrap: anywhere; }
 .dsh-session-peers-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
@@ -30,11 +34,11 @@ const SHARED = `
 .dsh-session-peers-message + .dsh-session-peers-message { padding-top: 8px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
 .dsh-session-peers-text { min-width: 0; }
 .dsh-session-peers-text > div { font-size: 13.5px; line-height: 21px; color: var(--dsw-alias-label-primary); }
-.dsh-session-peers-text > div > :first-child { margin-top: 0; }
-.dsh-session-peers-text > div > :last-child { margin-bottom: 0; }
-.dsh-session-peers-text :not(pre) > code { background: var(--dsw-alias-interactive-bg-hover); overflow-wrap: anywhere; }
+.dsh-session-peers-text > div :not(pre) > code { background: var(--dsw-alias-interactive-bg-hover); overflow-wrap: anywhere; }
 .dsh-session-peers-notice { color: ${WARN_TEXT}; }
 .dsh-session-peers-error { margin: 0; font-size: 13px; color: var(--dsw-alias-state-error-primary); overflow-wrap: anywhere; }
+.dsh-session-peers-problem { max-height: 100px; overflow-y: auto; }
+:where(:is(.dsh-session-peers-app, .dsh-session-peers-dialog) :is(button, input, [tabindex='0']):focus-visible) { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
 .dsh-session-peers-tag { padding: 0 7px; border-radius: 6px; font-size: 11.5px; line-height: 18px; font-weight: 500; white-space: nowrap; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }
 .dsh-session-peers-tag[data-tone='open'] { background: var(--dsw-alias-state-business-tertiary); color: ${LINK_TEXT}; }
 .dsh-session-peers-tag[data-tone='warn'] { background: var(--dsw-alias-state-warn-tertiary); color: ${WARN_TEXT}; }
@@ -66,9 +70,8 @@ const CONFIGURATION = `
 const FRAME = `
 .dsh-session-peers-app { container: dsh-session-peers-app / inline-size; box-sizing: border-box; display: flex; flex-direction: column; flex: 1; width: 100%; height: 100%; min-width: 0; min-height: 0; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 20px; }
 .dsh-session-peers-app *, .dsh-session-peers-app *::before, .dsh-session-peers-app *::after { box-sizing: border-box; }
-.dsh-session-peers-app button { font: inherit; }
-.dsh-session-peers-app :is(h1, h2, p) { margin: 0; }
-.dsh-session-peers-app :is(button, input, [tabindex='0']):focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+:where(.dsh-session-peers-app button) { font: inherit; }
+:where(.dsh-session-peers-app :is(h1, h2, p)) { margin: 0; }
 .dsh-session-peers-app .dsh-session-peers-btn { height: 32px; padding: 0 12px; gap: 6px; border-radius: 9px; font-size: 13px; line-height: 20px; font-weight: 500; white-space: nowrap; flex: none; }
 .dsh-session-peers-app .dsh-session-peers-strip .dsh-session-peers-btn, .dsh-session-peers-app .dsh-session-peers-meta .dsh-session-peers-btn, .dsh-session-peers-app .dsh-session-peers-back { height: 28px; padding: 0 10px; font-size: 12px; }
 .dsh-session-peers-app .dsh-session-peers-error { font-size: 12px; line-height: 18px; }
@@ -142,6 +145,7 @@ const THREADS = `
 .dsh-session-peers-app .dsh-session-peers-resolve { margin-left: auto; color: var(--dsw-alias-label-secondary); }
 .dsh-session-peers-posts { position: relative; flex: 1; min-height: 0; padding: 18px 24px; overflow-y: auto; }
 .dsh-session-peers-app .dsh-session-peers-posts:focus-visible { outline-offset: -2px; }
+.dsh-session-peers-app .dsh-session-peers-jump:hover:not(:disabled) { background: linear-gradient(var(--dsw-alias-interactive-bg-hover), var(--dsw-alias-interactive-bg-hover)), var(--dsw-alias-bg-layer-1); }
 .dsh-session-peers-new-hint { color: var(--dsw-alias-label-secondary); }
 .dsh-session-peers-app .dsh-session-peers-older { display: flex; margin: 0 auto 18px; }
 .dsh-session-peers-app .dsh-session-peers-jump { position: sticky; top: 0; z-index: 1; display: flex; width: fit-content; margin: 0 auto -32px; background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-panel); }
@@ -191,9 +195,9 @@ const VIEWS = `
 .dsh-session-peers-pane > h2, .dsh-session-peers-hero h2 { font-size: 18px; line-height: 26px; font-weight: 600; overflow-wrap: anywhere; }
 .dsh-session-peers-app .dsh-session-peers-intro { margin: 2px 0 18px; color: var(--dsw-alias-label-secondary); }
 .dsh-session-peers-app .dsh-session-peers-note { margin-top: 14px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
-.dsh-session-peers-decision { padding: 16px 18px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 14px; background: var(--dsw-alias-bg-layer-1); }
+.dsh-session-peers-decision { padding: 16px 18px 0; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 14px; background: var(--dsw-alias-bg-layer-1); }
 .dsh-session-peers-decision + .dsh-session-peers-decision { margin-top: 12px; }
-.dsh-session-peers-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.dsh-session-peers-actions { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; padding: 10px 0 16px; background: var(--dsw-alias-bg-layer-1); }
 .dsh-session-peers-hero { display: flex; align-items: flex-start; gap: 16px; }
 .dsh-session-peers-hero > div { flex: 1; min-width: 0; }
 .dsh-session-peers-hero p { margin-top: 2px; color: var(--dsw-alias-label-secondary); }
@@ -205,11 +209,12 @@ const VIEWS = `
 .dsh-session-peers-flow > span:first-child { padding-top: 2px; }
 .dsh-session-peers-flow[data-direction='sent'] > span:first-child { color: var(--dsw-alias-link); }
 .dsh-session-peers-flow[data-direction='received'] > span:first-child { color: var(--dsw-alias-state-done-primary); }
-.dsh-session-peers-app .dsh-session-peers-flow button { display: block; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; text-align: start; cursor: pointer; }
-.dsh-session-peers-app .dsh-session-peers-flow :is(b, button) { font-weight: 500; overflow-wrap: anywhere; }
-.dsh-session-peers-flow p { margin-top: 2px; color: var(--dsw-alias-label-secondary); white-space: pre-line; overflow-wrap: anywhere; }
+.dsh-session-peers-app .dsh-session-peers-flow > div > button { display: block; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; text-align: start; cursor: pointer; }
+.dsh-session-peers-app .dsh-session-peers-flow > div > :is(b, button) { font-weight: 500; overflow-wrap: anywhere; }
+.dsh-session-peers-flow > div > p { margin-top: 2px; color: var(--dsw-alias-label-secondary); white-space: pre-line; overflow-wrap: anywhere; }
 .dsh-session-peers-flow .dsh-session-peers-text { margin-top: 2px; }
-.dsh-session-peers-app .dsh-session-peers-flow .dsh-session-peers-more { margin-top: 2px; font-size: 12px; color: ${LINK_TEXT}; }
+.dsh-session-peers-flow .dsh-session-peers-text > div { color: var(--dsw-alias-label-secondary); }
+.dsh-session-peers-app .dsh-session-peers-flow > div > .dsh-session-peers-more { margin-top: 2px; font-size: 12px; color: ${LINK_TEXT}; }
 .dsh-session-peers-flow-end { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
 .dsh-session-peers-files { width: 100%; border-collapse: collapse; }
 .dsh-session-peers-files th { padding: 6px 12px 6px 0; border-bottom: 0.5px solid var(--dsw-alias-border-l3); font-weight: 500; text-align: start; color: var(--dsw-alias-label-secondary); }
@@ -224,7 +229,8 @@ const VIEWS = `
 .dsh-session-peers-strip > .dsh-session-peers-btn:last-child { margin-left: auto; }
 .dsh-session-peers-tab > .dsh-session-peers-list { flex: 1; min-height: 0; border: 0; overflow-y: auto; }
 .dsh-session-peers-banner { margin-bottom: 12px; padding: 10px 12px; border-radius: 12px; background: var(--dsw-alias-state-warn-tertiary); }
-.dsh-session-peers-banner .dsh-session-peers-decision { padding: 6px 0 2px; border: 0; background: none; }
+.dsh-session-peers-banner .dsh-session-peers-actions { padding-bottom: 8px; background: var(--dsw-alias-state-warn-tertiary); }
+.dsh-session-peers-banner .dsh-session-peers-decision { padding: 6px 0 0; border: 0; background: none; }
 .dsh-session-peers-banner .dsh-session-peers-decision + .dsh-session-peers-decision { margin-top: 10px; padding-top: 12px; border-top: 0.5px solid var(--dsw-alias-border-l3); border-radius: 0; }
 .dsh-session-peers-banner .dsh-session-peers-messages { max-height: 160px; }
 .dsh-session-peers-direct { margin-top: 16px; padding: 0 12px; }
@@ -234,7 +240,7 @@ const VIEWS = `
 const RESPONSIVE = `
 @media (hover: hover) {
   .dsh-session-peers-app :is(.dsh-session-peers-nav button, .dsh-session-peers-agent, .dsh-session-peers-card):not([aria-current='true']):hover, .dsh-session-peers-app :is(.dsh-session-peers-to, .dsh-session-peers-add, .dsh-session-peers-chip button):not(:disabled):hover { background: var(--dsw-alias-interactive-bg-hover); }
-  .dsh-session-peers-app .dsh-session-peers-flow button:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .dsh-session-peers-app .dsh-session-peers-flow > div > button:hover { text-decoration: underline; text-underline-offset: 3px; }
 }
 @container dsh-session-peers-app (max-width: 980px) {
   .dsh-session-peers-columns { grid-template-columns: 200px minmax(0, 1fr); }

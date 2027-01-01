@@ -115,11 +115,11 @@ export function DecisionBody({ store, decision }: { readonly store: RequestsStor
       {problem === null
         ? null
         : (
-          <p className="dsh-session-peers-error" role="alert">
+          <p className="dsh-session-peers-error dsh-session-peers-problem" role="alert" tabIndex={0}>
             {problem.code === 'MESSAGING_OFF' ? t('problemMessagingOff') : t('problem', { message: problem.message })}
           </p>
         )}
-      {error === undefined ? null : <p className="dsh-session-peers-error" role="alert">{t('failed', { message: error })}</p>}
+      {error === undefined ? null : <p className="dsh-session-peers-error dsh-session-peers-problem" role="alert" tabIndex={0}>{t('failed', { message: error })}</p>}
     </div>
   )
 }
