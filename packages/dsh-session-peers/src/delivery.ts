@@ -1,8 +1,8 @@
 /**
- * Delivery of one message into the inbox of a loaded Session, and the facts that decide whether the
+ * Delivery of messages into the inbox of a loaded Session, and the facts that decide whether the
  * Human must agree first.
  *
- * {@link Delivery.admit} is the only place of the plugin that puts a peer message into an inbox. A
+ * {@link Delivery.admit} is the only place of the plugin that puts a message into an inbox. A
  * running target never gets a waking send: between a Stop and the end of its turn such a send would
  * start a new turn. The agent takes queued work by itself after a normal turn, and the late wake
  * covers the message that arrives when it has just decided to stop.
@@ -30,6 +30,18 @@ export interface Sender {
   readonly title: string | null
 }
 
+/** One message of an agent, or several posts of different agents that go into one message. */
+export interface Letter {
+  readonly sender: Sender
+  readonly message: PeerMessage
+}
+
+/** A post of the Human in a thread. */
+export interface HumanPost {
+  readonly thread: string
+  readonly text: string
+}
+
 /** What happened to one admitted message. */
 export interface Admission {
   readonly messageId: string
@@ -40,14 +52,36 @@ export interface Admission {
 /** Characters of a title or a question in the envelope. */
 const LABEL_LIMIT = 80
 
-function label(text: string): string {
-  const line = text.replace(/\s+/g, ' ').trim()
-  return line.length > LABEL_LIMIT ? `${line.slice(0, LABEL_LIMIT - 1)}…` : line
+/**
+ * @param text - a title, a name or a path that somebody else chose.
+ * @param limit - maximum length of the result.
+ * @returns one line without control characters.
+ */
+export function label(text: string, limit = LABEL_LIMIT): string {
+  const line = text.replace(/[\p{C}\s]+/gu, ' ').trim()
+  return line.length > limit ? `${line.slice(0, limit - 1)}…` : line
+}
+
+/**
+ * @param session - a Session.
+ * @returns how a text for a model names it.
+ */
+export function nameOf(session: { readonly id: string; readonly title: string | null }): string {
+  return `Session ${session.id} ("${label(session.title ?? 'untitled')}")`
 }
 
 /** The first block, which says who writes and what the receiver has to do. */
-function envelope(sender: Sender, { kind, copyOf }: PeerMessage): string {
-  const from = `Session ${sender.id} ("${label(sender.title ?? 'untitled')}")`
+function envelope(sender: Sender, { kind, copyOf, thread }: PeerMessage): string {
+  const from = nameOf(sender)
+  if (thread !== undefined) {
+    const name = `${thread.id} ("${label(thread.title)}")`
+    if (copyOf !== undefined) {
+      return `${from} ended its turn without a post in your thread ${name}. These are its last words there, copied automatically: `
+    }
+    return thread.targetIs === 'author'
+      ? `${from} replied in your thread ${name}: `
+      : `${from} names you in thread ${name}. Others see your answer only there: answer with session_thread_post, thread_id "${thread.id}": `
+  }
   if (copyOf !== undefined) {
     return `${from} ended its turn without sending you an answer to "${label(copyOf)}". These are its last words there, copied automatically: `
   }
@@ -107,12 +141,12 @@ export class Delivery {
 
   /**
    * Read the gate facts of a target.
-   * @param senderMode - sandbox mode of the sender.
+   * @param senderMode - sandbox mode of the sender; absent for the Human, whose message needs no comparison.
    * @param header - header of the target.
    * @param agent - its agent when it is loaded.
    * @returns the facts; no `reasons` means that the message needs no consent.
    */
-  facts(senderMode: SandboxMode, header: SessionHeader, agent: Agent | undefined): GateFacts {
+  facts(senderMode: SandboxMode | undefined, header: SessionHeader, agent: Agent | undefined): GateFacts {
     let sandboxMode: GateFacts['sandboxMode']
     let stoppedTurn: GateFacts['stoppedTurn']
     if (agent === undefined) {
@@ -129,7 +163,7 @@ export class Delivery {
     const reasons: GateReason[] = []
     if (agent === undefined) reasons.push('not_loaded')
     if (typeof stoppedTurn === 'number') reasons.push('stopped_by_human')
-    if (sandboxMode !== 'unknown' && isWider(senderMode, sandboxMode)) reasons.push('wider_permissions')
+    if (senderMode !== undefined && sandboxMode !== 'unknown' && isWider(senderMode, sandboxMode)) reasons.push('wider_permissions')
     return { reasons, stoppedTurn, sandboxMode, queuedInputs: agent === undefined ? 'unknown' : queuedInputs(agent) }
   }
 
@@ -137,20 +171,36 @@ export class Delivery {
    * Put one message into the inbox of a loaded target. Synchronous, so that it can follow the
    * caller's last check directly.
    * @param target - the loaded agent.
-   * @param sender - the Session the message comes from.
-   * @param content - the message of the sender.
+   * @param content - what agents wrote, or what the Human wrote.
    * @param urgent - lets the message enter the running turn.
    * @returns the identity of the queued message and when it runs.
    * @throws PeersError `DELIVERY_FAILED` when nothing was queued.
    */
-  admit(target: Agent, sender: Sender, content: PeerMessage, urgent: boolean): Admission {
-    const message = createUserMessage({
-      content: [{ type: 'text', text: envelope(sender, content) }, { type: 'text', text: content.text }],
-      source: { kind: 'agent-message', form: 'relay', senderSessionId: sender.id },
-    })
+  admit(target: Agent, content: readonly [Letter, ...Letter[]] | HumanPost, urgent: boolean): Admission {
+    const message = 'thread' in content
+      ? createUserMessage({
+        // Only the constant prefix, the thread id and the words of the Human: nothing an agent wrote may get the authority of the Human.
+        content: [
+          { type: 'text', text: `In thread ${content.thread} the Human wrote (answer there with session_thread_post, thread_id "${content.thread}"):` },
+          { type: 'text', text: content.text },
+        ],
+        source: { kind: 'user' },
+      })
+      : createUserMessage({
+        content: content.flatMap(({ sender, message: letter }) => [
+          { type: 'text' as const, text: envelope(sender, letter) }, { type: 'text' as const, text: letter.text },
+        ]),
+        source: { kind: 'agent-message', form: 'relay', senderSessionId: content[0].sender.id },
+      })
     const targetState = target.status
     const nextStep = targetState === 'running' && urgent
-    if (content.kind === 'question') this.questions.asked(target.id, message.id, sender.id, content.text)
+    if ('thread' in content) this.questions.asked(target.id, message.id, { askerId: null, ...content })
+    else {
+      for (const { sender, message: { kind, text, thread } } of content) {
+        if (kind !== 'question') continue
+        this.questions.asked(target.id, message.id, { askerId: sender.id, text, ...thread === undefined ? {} : { thread: thread.id } })
+      }
+    }
     try {
       if (targetState === 'idle') {
         target.followup(message)

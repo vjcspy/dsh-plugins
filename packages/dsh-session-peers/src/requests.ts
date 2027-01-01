@@ -3,6 +3,8 @@
  *
  * One open request exists per sender and target. It holds the unsent messages and the facts the popup
  * shows; every change of either raises the `revision`, and a decision names the revision it is about.
+ * A post of the Human gets a request of its own when its recipient shows something the Human had not seen:
+ * it shares the revision and the expiry, but nobody is told about its outcome and permissions play no role.
  * The store lives in memory: a host restart drops the open requests, and the sender can send again.
  *
  * @module dsh-session-peers/requests
@@ -17,22 +19,39 @@ import { boundContextSummary, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
 import { isWider } from './delivery.ts'
-import type { Delivery, Sender } from './delivery.ts'
+import type { Delivery, Letter, Sender } from './delivery.ts'
 import type { Eligibility } from './eligibility.ts'
-import type { GateFacts, PeerMessage, RequestMessage, RequestProblem, RequestState, RequestView } from './types.ts'
+import type { Outcome } from './store.ts'
+import type {
+  ConfirmationView, DecidePayload, GateFacts, RequestMessage, RequestProblem, RequestState, RequestView, ThreadRef,
+} from './types.ts'
 
 /** Answer to one decision. */
 export type DecisionResult =
-  | { readonly status: 'ok' | 'stale'; readonly request: RequestView }
+  | { readonly status: 'ok' | 'stale'; readonly view: DecidePayload }
   | { readonly status: 'unknown' }
 
-interface PeerRequest {
+/** One message of an agent that needs consent. */
+export interface PendingLetter extends Letter {
+  /** Sandbox mode of the sender now. */
+  readonly mode: SandboxMode
+  /** Called with every later state of this message. */
+  readonly report: (outcome: Outcome) => void
+}
+
+/** A post of the Human that needs a second look at its recipient. */
+export interface PendingPost {
+  readonly thread: ThreadRef
+  readonly postId: string
+  readonly text: string
+  /** Called with every later state of this delivery. */
+  readonly report: (outcome: Outcome) => void
+}
+
+interface RequestBase {
   readonly id: string
-  readonly sender: Sender
-  senderMode: SandboxMode
   readonly header: SessionHeader
   readonly targetTitle: string | null
-  readonly messages: RequestMessage[]
   facts: GateFacts
   revision: number
   state: RequestState
@@ -45,6 +64,20 @@ interface PeerRequest {
   /** Settles when a running delivery has an outcome. */
   settled: Promise<void>
 }
+
+interface PeerRequest extends RequestBase {
+  readonly from: 'agent'
+  readonly sender: Sender
+  senderMode: SandboxMode
+  readonly messages: (RequestMessage & Pick<PendingLetter, 'report'>)[]
+}
+
+interface Confirmation extends RequestBase {
+  readonly from: 'human'
+  readonly post: PendingPost
+}
+
+type AnyRequest = PeerRequest | Confirmation
 
 /** Live values of the plugin configuration. */
 export interface RequestPolicy {
@@ -72,16 +105,26 @@ declare module '@deepseek-ai/dsh-llm/types' {
   }
 }
 
-function isOpen(request: PeerRequest): boolean {
+function isOpen(request: AnyRequest): boolean {
   return request.state === 'pending' || request.state === 'delivering' || request.state === 'failed'
 }
 
-/** Whether the target shows something the Human has not seen and would want to know before it runs. */
-function needsNewConsent(shown: GateFacts, now: GateFacts, senderMode: SandboxMode): boolean {
-  if (now.sandboxMode !== 'unknown' && isWider(senderMode, now.sandboxMode)
-    && (shown.sandboxMode === 'unknown' || isWider(shown.sandboxMode, now.sandboxMode))) return true
+/**
+ * @param shown - what the Human saw about a target.
+ * @param now - what it is now.
+ * @returns whether it was stopped again or has more inputs waiting than the Human knew.
+ */
+export function needsNewLook(
+  shown: Pick<GateFacts, 'stoppedTurn' | 'queuedInputs'>, now: Pick<GateFacts, 'stoppedTurn' | 'queuedInputs'>,
+): boolean {
   if (typeof now.stoppedTurn === 'number' && now.stoppedTurn !== shown.stoppedTurn) return true
   return Number(now.queuedInputs) > (shown.queuedInputs === 'unknown' ? 0 : shown.queuedInputs)
+}
+
+/** The same for a message of an agent, which also needs consent for wider permissions. */
+function needsNewConsent(shown: GateFacts, now: GateFacts, senderMode: SandboxMode): boolean {
+  return needsNewLook(shown, now) || (now.sandboxMode !== 'unknown' && isWider(senderMode, now.sandboxMode)
+    && (shown.sandboxMode === 'unknown' || isWider(shown.sandboxMode, now.sandboxMode)))
 }
 
 function quote(messages: readonly RequestMessage[]): string {
@@ -91,7 +134,7 @@ function quote(messages: readonly RequestMessage[]): string {
 /** Holds the requests, applies the decisions of the Human and informs the sender. */
 export class PeerRequests {
   /** In creation order. */
-  private readonly requests = new Map<string, PeerRequest>()
+  private readonly requests = new Map<string, AnyRequest>()
   private readonly ctx: Context
   private readonly eligibility: Eligibility
   private readonly delivery: Delivery
@@ -130,55 +173,61 @@ export class PeerRequests {
   /**
    * Add one message to the open request of a pair, or open a new one. Never called for a request
    * that is being delivered.
-   * @param sender - the calling agent.
-   * @param senderTitle - title of its Session.
+   * @param letter - the message, and who sends it.
    * @param header - header of the target.
    * @param targetTitle - title of the target.
-   * @param content - the message.
    * @param facts - gate facts read just before this call.
    * @returns the request id.
    * @throws HarnessError `REQUEST_FULL` when the request holds its maximum of messages.
    */
-  add(
-    sender: Agent, senderTitle: string | null, header: SessionHeader, targetTitle: string | null,
-    content: PeerMessage, facts: GateFacts,
-  ): string {
-    const now = Date.now()
-    const expiresAt = now + this.policy.ttlMinutes() * 60_000
-    const message: RequestMessage = { ...content, state: 'unsent' }
-    const known = this.find(sender.id, header.id)
-    const request: PeerRequest = known ?? {
-      id: randomUUID(),
-      sender: { id: sender.session.id, title: senderTitle },
-      senderMode: this.delivery.modeOf(sender.session),
-      header, targetTitle, messages: [], facts, revision: 0, state: 'pending', problem: null,
-      createdAt: now, expiresAt, settled: Promise.resolve(),
-    }
+  add({ sender, mode, message, report }: PendingLetter, header: SessionHeader, targetTitle: string | null, facts: GateFacts): string {
+    const expiresAt = Date.now() + this.policy.ttlMinutes() * 60_000
+    const request: PeerRequest = this.find(sender.id, header.id)
+      ?? { ...this.create(header, targetTitle, facts), from: 'agent', sender, senderMode: mode, messages: [] }
     if (request.messages.length >= MAX_MESSAGES) {
       throw new HarnessError(
         `${MAX_MESSAGES} messages to Session "${header.id}" already wait for the Human; do not add more until the request is decided`,
         'REQUEST_FULL',
       )
     }
-    request.messages.push(message)
+    request.messages.push({ ...message, state: 'unsent', report })
     request.facts = facts
     request.revision++
     request.state = 'pending'
     request.expiresAt = expiresAt
     this.requests.set(request.id, request)
     this.armExpiry(request)
+    report({ state: 'awaiting_human', requestId: request.id })
     return request.id
   }
 
   /**
-   * List the open requests with facts read now.
-   * @returns what the popup shows, oldest first.
+   * Ask the Human again about one recipient of a post.
+   * @param post - the post.
+   * @param header - header of the recipient.
+   * @param targetTitle - its title.
+   * @param facts - what it is now.
    */
-  list(): RequestView[] {
+  confirm(post: PendingPost, header: SessionHeader, targetTitle: string | null, facts: GateFacts): void {
+    const request: Confirmation = { ...this.create(header, targetTitle, facts), revision: 1, from: 'human', post }
+    this.requests.set(request.id, request)
+    this.armExpiry(request)
+    post.report({ state: 'awaiting_human', requestId: request.id })
+  }
+
+  /**
+   * List what waits for the Human, with facts read now.
+   * @returns the requests of agents and the posts of the Human, each oldest first.
+   */
+  list(): { readonly requests: RequestView[]; readonly confirmations: ConfirmationView[] } {
     const open = [...this.requests.values()].filter(isOpen)
     for (const request of open) this.refresh(request)
     // Reading can expire a request.
-    return open.filter(isOpen).map(request => this.view(request))
+    const views = open.filter(isOpen).map(request => this.view(request))
+    return {
+      requests: views.flatMap(({ request }) => request === undefined ? [] : [request]),
+      confirmations: views.flatMap(({ confirmation }) => confirmation === undefined ? [] : [confirmation]),
+    }
   }
 
   /**
@@ -195,33 +244,35 @@ export class PeerRequests {
     if (request.state === 'delivering' && request.acceptedRevision === revision) await request.settled
     else if (isOpen(request) && !(request.state === 'failed' && request.acceptedRevision === revision)) {
       this.refresh(request)
-      if (!isOpen(request)) return { status: 'ok', request: this.view(request) }
-      if (request.revision !== revision) return { status: 'stale', request: this.view(request) }
+      if (!isOpen(request)) return { status: 'ok', view: this.view(request) }
+      if (request.revision !== revision) return { status: 'stale', view: this.view(request) }
       if (decision === 'reject') {
         this.settle(request, 'rejected')
         this.note(request, 'The Human rejected', 'Do not send the same message again unless something changed.')
-      } else if (!this.policy.messaging()) {
+      } else if (request.from === 'agent' && !this.policy.messaging()) {
         request.problem = MESSAGING_OFF
       } else {
         request.state = 'delivering'
         request.acceptedRevision = revision
         request.problem = null
-        request.settled = this.deliver(request, request.facts, request.messages.filter(({ state }) => state === 'unsent'))
+        request.settled = this.deliver(request, request.facts)
         await request.settled
       }
     }
-    return { status: 'ok', request: this.view(request) }
+    return { status: 'ok', view: this.view(request) }
   }
 
   /**
-   * Load the target, check again and admit the accepted messages.
+   * Load the target, check again and admit what was accepted.
    * @param request - the request in state `delivering`.
    * @param shown - the facts the popup showed.
-   * @param batch - the messages the popup showed.
    */
-  private async deliver(request: PeerRequest, shown: GateFacts, batch: readonly RequestMessage[]): Promise<void> {
+  private async deliver(request: AnyRequest, shown: GateFacts): Promise<void> {
     const { id } = request.header
+    // A message added while the target loads is not what the Human accepted.
+    const batch = request.from === 'agent' ? request.messages.filter(({ state }) => state === 'unsent') : []
     let agent: Agent | undefined
+    let delivered = false
     try {
       if (!this.eligibility.isArchived(id)) {
         const found = await this.ctx.sessionController.resolveAgent(id)
@@ -230,7 +281,7 @@ export class PeerRequests {
       // From here to the last `admit` nothing awaits: the checks hold when the messages are queued.
       if (this.disposed) return
       agent = this.ctx.agents.get(id)
-      if (!this.policy.messaging()) {
+      if (request.from === 'agent' && !this.policy.messaging()) {
         request.state = 'pending'
         request.problem = MESSAGING_OFF
         return
@@ -242,31 +293,43 @@ export class PeerRequests {
       if (this.eligibility.isArchived(id)) throw new HarnessError('the Session is archived', 'TARGET_ARCHIVED')
       if (agent === undefined) throw new Error('the Session was unloaded again')
       this.eligibility.assertLive(agent)
-      const facts = this.delivery.facts(this.senderMode(request), request.header, agent)
-      if (needsNewConsent(shown, facts, request.senderMode)) {
+      const facts = this.factsOf(request, agent)
+      if (request.from === 'agent' ? needsNewConsent(shown, facts, request.senderMode) : needsNewLook(shown, facts)) {
         request.facts = facts
         request.revision++
         request.state = 'pending'
         return
       }
-      for (const message of batch) {
-        message.messageId = this.delivery.admit(agent, request.sender, message, false).messageId
-        message.state = 'queued'
+      if (request.from === 'human') {
+        const { thread, text, report } = request.post
+        const { messageId, targetState } = this.delivery.admit(agent, { thread: thread.id, text }, true)
+        delivered = true
+        report({ state: 'queued', messageId, woke: targetState === 'idle' })
+      } else {
+        for (const message of batch) {
+          const { report, state: _state, ...content } = message
+          const { messageId, targetState } = this.delivery.admit(agent, [{ sender: request.sender, message: content }], false)
+          delivered = true
+          message.messageId = messageId
+          message.state = 'queued'
+          report({ state: 'queued', messageId, woke: targetState === 'idle' })
+        }
       }
       this.settle(request, 'done')
     } catch (error) {
       if (this.disposed) return
       this.fail(request, error)
     }
-    if (agent !== undefined && batch.some(({ state }) => state === 'queued')) await this.delivery.flush(agent.session)
+    if (agent !== undefined && delivered) await this.delivery.flush(agent.session)
   }
 
-  private fail(request: PeerRequest, error: unknown): void {
+  private fail(request: AnyRequest, error: unknown): void {
     const code = error instanceof HarnessError && /^(TARGET|DELIVERY)_/.test(error.code) ? error.code : 'TARGET_UNAVAILABLE'
     request.problem = { code, message: error instanceof Error ? error.message : String(error) }
     request.state = 'failed'
     // What is left is another content than the one the Human accepted.
     request.revision++
+    this.report(request, { state: 'failed', requestId: request.id, problem: request.problem })
     this.ctx.logger.warn(`request ${request.id} to Session "${request.header.id}" failed`, error)
     this.note(
       request, 'DSH could not deliver, although the Human accepted,',
@@ -274,19 +337,20 @@ export class PeerRequests {
     )
   }
 
-  private expire(request: PeerRequest): void {
+  private expire(request: AnyRequest): void {
     this.settle(request, 'expired')
     this.note(request, 'The Human did not decide in time on', 'Send it again if it still matters.')
   }
 
-  private settle(request: PeerRequest, state: 'done' | 'rejected' | 'expired'): void {
+  private settle(request: AnyRequest, state: 'done' | 'rejected' | 'expired'): void {
     request.state = state
+    if (state !== 'done') this.report(request, { state })
     clearTimeout(request.timer)
     const settled = [...this.requests.values()].filter(other => !isOpen(other))
     for (const old of settled.slice(0, Math.max(0, settled.length - MAX_SETTLED))) this.requests.delete(old.id)
   }
 
-  private armExpiry(request: PeerRequest): void {
+  private armExpiry(request: AnyRequest): void {
     clearTimeout(request.timer)
     request.timer = setTimeout(() => {
       // A running delivery checks the expiry itself once the target is loaded.
@@ -296,16 +360,34 @@ export class PeerRequests {
   }
 
   /** Read the facts again; a change raises the revision. */
-  private refresh(request: PeerRequest): void {
+  private refresh(request: AnyRequest): void {
     if (request.state === 'delivering') return
     if (Date.now() >= request.expiresAt) {
       this.expire(request)
       return
     }
-    const facts = this.delivery.facts(this.senderMode(request), request.header, this.ctx.agents.get(request.header.id))
+    const facts = this.factsOf(request, this.ctx.agents.get(request.header.id))
     if (JSON.stringify(facts) === JSON.stringify(request.facts)) return
     request.facts = facts
     request.revision++
+  }
+
+  private create(header: SessionHeader, targetTitle: string | null, facts: GateFacts): RequestBase {
+    const now = Date.now()
+    return {
+      id: randomUUID(), header, targetTitle, facts, revision: 0, state: 'pending', problem: null,
+      createdAt: now, expiresAt: now + this.policy.ttlMinutes() * 60_000, settled: Promise.resolve(),
+    }
+  }
+
+  private factsOf(request: AnyRequest, agent: Agent | undefined): GateFacts {
+    return this.delivery.facts(request.from === 'agent' ? this.senderMode(request) : undefined, request.header, agent)
+  }
+
+  /** Report the state of everything that was not queued. */
+  private report(request: AnyRequest, outcome: Outcome): void {
+    if (request.from === 'human') request.post.report(outcome)
+    else for (const { state, report } of request.messages) if (state === 'unsent') report(outcome)
   }
 
   /** Mode of the sender now, or the last known one when it is no longer loaded. */
@@ -316,7 +398,9 @@ export class PeerRequests {
   }
 
   /** Inform the sender without waking it; a sender that is gone is not loaded for this. */
-  private note(request: PeerRequest, what: string, advice: string): void {
+  private note(request: AnyRequest, what: string, advice: string): void {
+    // The Human sees the state of an own post in its thread.
+    if (request.from === 'human') return
     const sender = this.ctx.agents.get(request.sender.id)
     if (sender === undefined) return
     const unsent = request.messages.filter(({ state }) => state === 'unsent')
@@ -344,24 +428,23 @@ export class PeerRequests {
 
   private find(senderId: string, targetId: string): PeerRequest | undefined {
     for (const request of this.requests.values()) {
-      if (isOpen(request) && request.sender.id === senderId && request.header.id === targetId) return request
+      if (request.from === 'agent' && isOpen(request) && request.sender.id === senderId && request.header.id === targetId) return request
     }
     return undefined
   }
 
-  private view(request: PeerRequest): RequestView {
+  private view(request: AnyRequest): DecidePayload {
+    const { id, revision, state, facts, header, targetTitle, problem, createdAt, expiresAt } = request
+    const common = { id, revision, state, target: { id: header.id, title: targetTitle, cwd: header.cwd ?? null }, problem, createdAt, expiresAt }
+    if (request.from === 'human') {
+      const { thread, postId, text } = request.post
+      return { confirmation: { ...common, thread, postId, text, stoppedTurn: facts.stoppedTurn, queuedInputs: facts.queuedInputs } }
+    }
     return {
-      ...request.facts,
-      id: request.id,
-      revision: request.revision,
-      state: request.state,
-      sender: request.sender,
-      senderSandboxMode: request.senderMode,
-      target: { id: request.header.id, title: request.targetTitle, cwd: request.header.cwd ?? null },
-      messages: request.messages.map(message => ({ ...message })),
-      problem: request.problem,
-      createdAt: request.createdAt,
-      expiresAt: request.expiresAt,
+      request: {
+        ...facts, ...common, sender: request.sender, senderSandboxMode: request.senderMode,
+        messages: request.messages.map(({ report: _report, ...message }) => message),
+      },
     }
   }
 }

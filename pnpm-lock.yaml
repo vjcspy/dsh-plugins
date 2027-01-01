@@ -190,6 +190,9 @@ importers:
       '@deepseek-ai/dsh-session-turn-outline':
         specifier: link:../../../deepseek-harness/packages/session/session-turn-outline
         version: link:../../../deepseek-harness/packages/session/session-turn-outline
+      '@deepseek-ai/dsh-storage-domain':
+        specifier: link:../../../deepseek-harness/packages/storage/storage-domain
+        version: link:../../../deepseek-harness/packages/storage/storage-domain
       '@deepseek-ai/dsh-subagent':
         specifier: link:../../../deepseek-harness/packages/subagent/subagent
         version: link:../../../deepseek-harness/packages/subagent/subagent

@@ -18,6 +18,10 @@ export interface Config {
   readonly announce: Volatile<boolean>
   /** Lifetime of a request that waits for the Human, in minutes. */
   readonly requestTtlMinutes: Volatile<number>
+  /** Days without activity after which a thread or a direct message is removed. */
+  readonly threadRetentionDays: Volatile<number>
+  /** Tells two agents that wrote the same file about each other. */
+  readonly fileNotices: Volatile<boolean>
 }
 
 /** The plugin entry schema; its defaults are the shipped policy. */
@@ -28,4 +32,8 @@ export const Config = z.object({
     .description('Tell every main agent in its system prompt that it can contact other Sessions.'),
   requestTtlMinutes: z.natural().min(5).max(10_080).default(1440).volatile()
     .description('Minutes after which a request that nobody decided expires.'),
+  threadRetentionDays: z.natural().min(1).max(365).default(30).volatile()
+    .description('Days without activity after which a thread is removed.'),
+  fileNotices: z.boolean().default(true).volatile()
+    .description('Tell two agents when both changed the same file within two hours.'),
 })

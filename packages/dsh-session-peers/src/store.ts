@@ -1,0 +1,369 @@
+/**
+ * What the plugin keeps across a restart: the posts of all threads, the direct messages, who read how
+ * far, and which files a Session wrote.
+ *
+ * A thread has no record of its own. It is computed from its posts, so that creating, replying,
+ * resolving and reopening are one durable write each. Reads come from an index in memory that follows
+ * the durable writes.
+ *
+ * @module dsh-session-peers/store
+ */
+
+import { z } from 'zod'
+import type { Context } from '@deepseek-ai/cordis'
+import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
+import type { Domain } from '@deepseek-ai/dsh-storage-domain'
+import type { RequestProblem } from './types.ts'
+
+const DAY = 86_400_000
+/** How long the write of a file stays known. */
+export const TOUCH_AGE = 7 * DAY
+
+/** Reader id of the Human; no Session has it. */
+export const HUMAN = 'human'
+
+const label = z.object({ id: z.string(), title: z.string().nullable() })
+const problem = z.object({ code: z.string(), message: z.string() })
+
+const deliverySchema = z.object({
+  session: label,
+  state: z.enum([
+    'waiting_for_step', 'sending', 'queued', 'in_log', 'awaiting_human',
+    'rejected', 'expired', 'failed', 'not_sent', 'unknown',
+  ]),
+  woke: z.boolean(),
+  messageId: z.string().optional(),
+  requestId: z.string().optional(),
+  problem: problem.optional(),
+})
+
+const postSchema = z.object({
+  id: z.string(),
+  thread: z.string(),
+  /** Order over all threads, and the time of the post as long as the clock did not go backwards. */
+  seq: z.number().int(),
+  /** `null` is the Human. */
+  author: label.nullable(),
+  text: z.string(),
+  files: z.array(z.string()),
+  /** Only on the post that opened the thread. */
+  title: z.string().optional(),
+  resolve: z.boolean(),
+  copy: z.boolean(),
+  concerned: z.array(z.object({ session: label, path: z.string(), time: z.number() })),
+  /** One per addressed Session; the Sessions never change. */
+  deliveries: z.array(deliverySchema),
+  /** Sessions with a notice about this post in their log. */
+  noticed: z.array(z.string()),
+  /** Identity of the call that made a post of the Human, and a hash of what it asked for. */
+  call: z.object({ id: z.string(), hash: z.string() }).optional(),
+})
+
+const directSchema = z.object({
+  id: z.string(),
+  seq: z.number().int(),
+  sender: label,
+  text: z.string(),
+  copy: z.boolean(),
+  delivery: deliverySchema,
+})
+
+const touchSchema = z.object({
+  path: z.string(),
+  time: z.number(),
+  operation: z.enum(['write', 'edit', 'delete', 'move']),
+  /** The agent that did it: the Session itself or one of its subagents. */
+  agent: z.string(),
+})
+
+const peersDomain = defineDomain({
+  name: 'dsh_session_peers',
+  version: 1,
+  layout: 'per-record',
+  invalidRecords: 'backup-and-skip',
+  tables: {
+    posts: domainTable<string, Post>(postSchema),
+    direct: domainTable<string, Direct>(directSchema),
+    reads: domainTable<string, Record<string, number>>(z.record(z.string(), z.number())),
+    touches: domainTable<string, Touch[]>(z.array(touchSchema)),
+  },
+})
+
+/** What happened to a post or message at one addressed Session. */
+export type DeliveryRecord = z.infer<typeof deliverySchema>
+/** One stored post. */
+export type Post = z.infer<typeof postSchema>
+/** One stored direct message. */
+export type Direct = z.infer<typeof directSchema>
+/** One change of a file by a file tool. */
+export type Touch = z.infer<typeof touchSchema>
+
+/** A change of a delivery; absent fields are cleared, except `woke` and `messageId`. */
+export interface Outcome {
+  readonly state: DeliveryRecord['state']
+  readonly woke?: boolean
+  readonly messageId?: string
+  readonly requestId?: string
+  readonly problem?: RequestProblem
+}
+
+const RESTARTED: RequestProblem = { code: 'HOST_RESTARTED', message: 'The host restarted before the Human decided.' }
+
+function applyOutcome({ session, woke, messageId }: DeliveryRecord, outcome: Outcome): DeliveryRecord {
+  return {
+    session, state: outcome.state, woke: outcome.woke ?? woke,
+    ...(outcome.messageId ?? messageId) === undefined ? {} : { messageId: outcome.messageId ?? messageId },
+    ...outcome.requestId === undefined ? {} : { requestId: outcome.requestId },
+    ...outcome.problem === undefined ? {} : { problem: outcome.problem },
+  }
+}
+
+/** What is left of a delivery after a restart: nothing is sent again, and the waiting requests are gone. */
+function afterRestart(delivery: DeliveryRecord): DeliveryRecord {
+  switch (delivery.state) {
+    case 'sending': return applyOutcome(delivery, { state: 'unknown' })
+    case 'awaiting_human': return applyOutcome(delivery, { state: 'not_sent', problem: RESTARTED })
+    case 'failed': return delivery.requestId === undefined ? delivery : applyOutcome(delivery, { state: 'not_sent', problem: delivery.problem ?? RESTARTED })
+    default: return delivery
+  }
+}
+
+/** Durable records of the plugin. */
+export class Store {
+  /** Raised by every change, for the revision of the page. */
+  version = 0
+  private readonly threads = new Map<string, Post[]>()
+  private readonly byId = new Map<string, Post>()
+  private lastSeq = 0
+  private readonly ctx: Context
+  private readonly domain: Domain<typeof peersDomain>
+
+  private constructor(ctx: Context, domain: Domain<typeof peersDomain>) {
+    this.ctx = ctx
+    this.domain = domain
+  }
+
+  /**
+   * Open the storage, settle what a stopped host left open, and start the daily clean-up.
+   * @param ctx - plugin context; its disposal closes the storage.
+   * @param retentionDays - live setting: days without activity after which a thread is removed.
+   * @returns the ready store.
+   */
+  static async open(ctx: Context, retentionDays: () => number): Promise<Store> {
+    const domain = await ctx.storageDomain.open(peersDomain)
+    ctx.effect(() => () => domain.close(), 'dsh-session-peers: storage')
+    const store = new Store(ctx, domain)
+    await store.recover()
+    await store.cleanUp(retentionDays())
+    ctx.effect(() => {
+      const timer = setInterval(() => { store.contain('clean-up', store.cleanUp(retentionDays())) }, DAY)
+      timer.unref()
+      return () => { clearInterval(timer) }
+    }, 'dsh-session-peers: clean-up')
+    return store
+  }
+
+  /** @returns the next sequence number, also above stored ones from a clock that was ahead. */
+  nextSeq(): number {
+    this.lastSeq = Math.max(this.lastSeq + 1, Date.now())
+    return this.lastSeq
+  }
+
+  /** @returns every thread with its posts, oldest post first. */
+  allThreads(): ReadonlyMap<string, readonly Post[]> {
+    return this.threads
+  }
+
+  /**
+   * @param id - post id.
+   * @returns the stored post.
+   */
+  post(id: string): Post | undefined {
+    return this.byId.get(id)
+  }
+
+  /**
+   * @param clientId - identity of a call of the Human.
+   * @returns the post this call made.
+   */
+  postOfCall(clientId: string): Post | undefined {
+    for (const post of this.byId.values()) if (post.call?.id === clientId) return post
+    return undefined
+  }
+
+  /**
+   * Store a new post. It is visible once it is durable.
+   * @param post - the complete post.
+   */
+  async addPost(post: Post): Promise<void> {
+    await this.domain.table('posts').put(post.id, post)
+    this.index(post)
+  }
+
+  /**
+   * Record what happened at one addressed Session. A failed write is logged: the delivery itself is done.
+   * @param postId - the post.
+   * @param sessionId - the addressed Session.
+   * @param outcome - its new state.
+   * @returns when the change is stored.
+   */
+  setDelivery(postId: string, sessionId: string, outcome: Outcome): Promise<void> {
+    return this.changePost(postId, post => ({
+      ...post, deliveries: post.deliveries.map(delivery => delivery.session.id === sessionId ? applyOutcome(delivery, outcome) : delivery),
+    }))
+  }
+
+  /**
+   * Record that a Session has a notice about these posts in its log.
+   * @param postIds - covered posts.
+   * @param sessionId - the Session.
+   */
+  setNoticed(postIds: readonly string[], sessionId: string): void {
+    for (const id of postIds) {
+      if (this.byId.get(id)?.noticed.includes(sessionId) !== false) continue
+      void this.changePost(id, post => ({
+        ...post, noticed: [...new Set([...post.noticed, sessionId])],
+      }))
+    }
+  }
+
+  /** @returns the direct messages, oldest first. */
+  directs(): Direct[] {
+    return [...this.domain.table('direct').entries()].map(([, direct]) => direct).sort((a, b) => a.seq - b.seq)
+  }
+
+  /**
+   * Keep a direct message.
+   * @param direct - the message without its identity.
+   * @returns the function that records each later change of its delivery.
+   */
+  addDirect(direct: Omit<Direct, 'id' | 'seq'>): (outcome: Outcome) => void {
+    const seq = this.nextSeq()
+    const id = `d-${seq}`
+    this.contain('direct message', this.domain.table('direct').put(id, { ...direct, id, seq }))
+    return (outcome) => {
+      this.contain('direct message', this.domain.table('direct').update(id, current => ({
+        ...current, delivery: applyOutcome(current.delivery, outcome),
+      })))
+    }
+  }
+
+  /**
+   * @param reader - Session id or {@link HUMAN}.
+   * @returns the newest `seq` it read, per thread.
+   */
+  reads(reader: string): Readonly<Record<string, number>> {
+    return this.domain.table('reads').get(reader) ?? {}
+  }
+
+  /**
+   * @param post - a stored post.
+   * @returns Sessions that got it from `session_threads`.
+   */
+  readersOf({ thread, seq }: Post): string[] {
+    return [...this.domain.table('reads').entries()].flatMap(([reader, marks]) =>
+      reader !== HUMAN && (marks[thread] ?? 0) >= seq ? [reader] : [])
+  }
+
+  /**
+   * Move a read mark forward.
+   * @param reader - Session id or {@link HUMAN}.
+   * @param thread - thread id.
+   * @param seq - newest post it has read.
+   * @returns when the mark is stored.
+   */
+  async markRead(reader: string, thread: string, seq: number): Promise<void> {
+    if ((this.reads(reader)[thread] ?? 0) >= seq) return
+    const table = this.domain.table('reads')
+    if (table.get(reader) === undefined) await table.put(reader, {})
+    await table.update(reader, marks => ({ ...marks, [thread]: Math.max(marks[thread] ?? 0, seq) }))
+    this.version++
+  }
+
+  /** @returns the written files of every Session, newest first. */
+  touches(): Map<string, readonly Touch[]> {
+    return new Map(this.domain.table('touches').entries())
+  }
+
+  /**
+   * Replace the written files of one Session.
+   * @param sessionId - root Session.
+   * @param touches - its files, newest first.
+   */
+  async setTouches(sessionId: string, touches: readonly Touch[]): Promise<void> {
+    await this.domain.table('touches').put(sessionId, [...touches])
+    this.version++
+  }
+
+  /**
+   * Log the failure of a write that nothing waits for.
+   * @param what - what was written.
+   * @param write - the running write.
+   */
+  contain(what: string, write: Promise<unknown>): void {
+    write.then(() => { this.version++ }, (error: unknown) => { this.ctx.logger.warn(`dsh-session-peers: storing a ${what} failed`, error) })
+  }
+
+  private async changePost(id: string, change: (post: Post) => Post): Promise<void> {
+    const post = this.byId.get(id)
+    if (post === undefined) return
+    // At once in memory: the message is already on its way, and the next step must not announce the post again.
+    this.index(change(post))
+    try {
+      await this.domain.table('posts').update(id, change)
+    } catch (error) {
+      this.ctx.logger.warn(`dsh-session-peers: the state of post ${id} was not stored`, error)
+    }
+  }
+
+  private index(post: Post): void {
+    const posts = this.threads.get(post.thread) ?? []
+    const at = posts.findIndex(({ id }) => id === post.id)
+    if (at === -1) posts.push(post)
+    else posts[at] = post
+    this.threads.set(post.thread, posts.sort((a, b) => a.seq - b.seq))
+    this.byId.set(post.id, post)
+    this.version++
+  }
+
+  private async recover(): Promise<void> {
+    const posts = this.domain.table('posts')
+    const direct = this.domain.table('direct')
+    for (const [id, post] of posts.entries()) {
+      const deliveries = post.deliveries.map(afterRestart)
+      const changed = deliveries.some((delivery, at) => delivery !== post.deliveries[at])
+      this.index(changed ? await posts.update(id, current => ({ ...current, deliveries })) : post)
+      this.lastSeq = Math.max(this.lastSeq, post.seq)
+    }
+    for (const [id, message] of direct.entries()) {
+      const delivery = afterRestart(message.delivery)
+      if (delivery !== message.delivery) await direct.update(id, current => ({ ...current, delivery }))
+      this.lastSeq = Math.max(this.lastSeq, message.seq)
+    }
+  }
+
+  private async cleanUp(days: number): Promise<void> {
+    const limit = Date.now() - days * DAY
+    const gone = new Set<string>()
+    for (const [thread, posts] of this.threads) {
+      // A thread without its opening post has no title; the record was damaged or removed by hand.
+      if (posts[0]?.title !== undefined && (posts.at(-1)?.seq ?? 0) >= limit) continue
+      await this.domain.table('posts').deleteMany(posts.map(({ id }) => id))
+      for (const { id } of posts) this.byId.delete(id)
+      this.threads.delete(thread)
+      gone.add(thread)
+    }
+    for (const [reader, marks] of this.domain.table('reads').entries()) {
+      const kept = Object.entries(marks).filter(([thread]) => !gone.has(thread))
+      if (kept.length < Object.keys(marks).length) await this.domain.table('reads').put(reader, Object.fromEntries(kept))
+    }
+    const old = [...this.domain.table('direct').entries()].filter(([, { seq }]) => seq < limit)
+    await this.domain.table('direct').deleteMany(old.map(([id]) => id))
+    for (const [id, touches] of this.domain.table('touches').entries()) {
+      const kept = touches.filter(({ time }) => time >= Date.now() - TOUCH_AGE)
+      if (kept.length === 0) await this.domain.table('touches').delete(id)
+      else if (kept.length < touches.length) await this.domain.table('touches').put(id, kept)
+    }
+    this.version++
+  }
+}

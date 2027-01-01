@@ -1,7 +1,7 @@
 {
   "name": "dsh-session-peers",
-  "version": "0.1.0",
-  "description": "dsh plugin: the main agents of different top-level Sessions of one host can list, read and message each other. A message that would wake a Session that is not loaded, that the Human stopped, or that has wider permissions waits for an Accept in a Web popup. The browser half renders that popup and a configuration page in the Plugins settings panel.",
+  "version": "0.2.0",
+  "description": "dsh plugin: the main agents of different top-level Sessions of one host can list, read and message each other, and talk in shared threads. They learn who else changed a file. A message that would wake a Session that is not loaded, that the Human stopped, or that has wider permissions waits for an Accept in a Web popup.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -54,6 +54,7 @@
     "@deepseek-ai/dsh-sandbox": ">=0.4.0-rc.2",
     "@deepseek-ai/dsh-session": ">=0.4.0-rc.2",
     "@deepseek-ai/dsh-session-projection": ">=0.4.0-rc.2",
+    "@deepseek-ai/dsh-storage-domain": ">=0.4.0-rc.2",
     "@deepseek-ai/dsh-tools": ">=0.4.0-rc.2",
     "@deepseek-ai/schemastery": ">=3.18.2",
     "zod": "^4.6.6"
@@ -84,6 +85,9 @@
       "optional": true
     },
     "@deepseek-ai/dsh-session-projection": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-storage-domain": {
       "optional": true
     },
     "@deepseek-ai/dsh-tools": {
@@ -121,6 +125,7 @@
     "@deepseek-ai/dsh-session-query": "link:../../../deepseek-harness/packages/session-query/session-query",
     "@deepseek-ai/dsh-session-title": "link:../../../deepseek-harness/packages/session/session-title",
     "@deepseek-ai/dsh-session-turn-outline": "link:../../../deepseek-harness/packages/session/session-turn-outline",
+    "@deepseek-ai/dsh-storage-domain": "link:../../../deepseek-harness/packages/storage/storage-domain",
     "@deepseek-ai/dsh-subagent": "link:../../../deepseek-harness/packages/subagent/subagent",
     "@deepseek-ai/dsh-system-prompt": "link:../../../deepseek-harness/packages/core/system-prompt",
     "@deepseek-ai/dsh-tools": "link:../../../deepseek-harness/packages/core/tools",

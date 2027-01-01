@@ -1,9 +1,9 @@
 /**
- * Questions that another Session asked and that have no answer yet.
+ * Questions that another Session or the Human asked and that have no answer yet.
  *
- * An agent sometimes answers only in its own conversation, which the asker never sees. So the last
- * words of the turn that took the question are kept, and {@link Questions.takeDue} hands them out for
- * a copy to the asker. The store lives in memory: a host restart forgets the open questions.
+ * An agent sometimes answers only in its own conversation, which nobody else sees. So the last words of
+ * the turn that took the question are kept, and {@link Questions.takeDue} hands them out for a copy to
+ * the asker or into the thread. The store lives in memory: a host restart forgets the open questions.
  *
  * @module dsh-session-peers/questions
  */
@@ -16,10 +16,18 @@ import { textOf } from './peek.ts'
 import { turnEndOf } from './state.ts'
 import type { PeerStates } from './state.ts'
 
-interface Question {
-  readonly messageId: string
-  readonly askerId: SessionId
+/** Who asked, and where the answer belongs. */
+export interface Asked {
+  /** `null` is the Human. */
+  readonly askerId: SessionId | null
   readonly text: string
+  /** Thread of the question; absent for a direct message. */
+  readonly thread?: string
+}
+
+interface Question extends Asked {
+  /** The message that carries it, or the post that the target found in a notice. */
+  readonly id: string
   /** Whether a turn of the target took it. */
   claimed: boolean
   /** Last text of the turn that ended with it; absent until such a turn ended normally. */
@@ -33,9 +41,7 @@ interface Target {
 }
 
 /** One question that the target left without an answer. */
-export interface UnansweredQuestion {
-  readonly askerId: SessionId
-  readonly text: string
+export interface UnansweredQuestion extends Asked {
   /** Empty when the target wrote nothing. */
   readonly lastWords: string
 }
@@ -63,8 +69,7 @@ export class Questions {
     this.ctx = ctx
     this.states = states
     ctx.on('agent/inbox/claimed', ({ agent, message }) => {
-      const question = this.targets.get(agent.id)?.questions.find(({ messageId }) => messageId === message.id)
-      if (question !== undefined) question.claimed = true
+      for (const question of this.targets.get(agent.id)?.questions ?? []) if (question.id === message.id) question.claimed = true
     })
     ctx.on('session/event', (session, event) => {
       const target = this.targets.get(session.header.id)
@@ -78,14 +83,22 @@ export class Questions {
   /**
    * Called before the question enters the inbox, because an idle target can take it at once.
    * @param targetId - Session that is asked.
-   * @param messageId - identity of the question.
-   * @param askerId - Session that asks.
-   * @param text - the question.
+   * @param messageId - identity of the message.
+   * @param asked - the question.
    */
-  asked(targetId: SessionId, messageId: string, askerId: SessionId, text: string): void {
-    const target = this.targets.get(targetId) ?? { questions: [], words: '' }
-    target.questions.push({ messageId, askerId, text, claimed: false })
-    this.targets.set(targetId, target)
+  asked(targetId: SessionId, messageId: string, asked: Asked): void {
+    this.add(targetId, { ...asked, id: messageId, claimed: false })
+  }
+
+  /**
+   * A running turn of the target found a question by itself, in a notice or by reading the thread.
+   * @param targetId - Session that is asked.
+   * @param postId - the post that asks.
+   * @param asked - the question.
+   */
+  found(targetId: SessionId, postId: string, asked: Asked): void {
+    if (this.targets.get(targetId)?.questions.some(({ id }) => id === postId) === true) return
+    this.add(targetId, { ...asked, id: postId, claimed: true })
   }
 
   /**
@@ -93,21 +106,30 @@ export class Questions {
    * @param messageId - a question that did not reach its inbox.
    */
   notQueued(targetId: SessionId, messageId: string): void {
-    this.keep(targetId, question => question.messageId !== messageId)
+    this.keep(targetId, question => question.id !== messageId)
   }
 
   /**
-   * Close every question of one asker, because the target wrote to it. A question that no turn took
-   * yet stays open: the target cannot have answered it.
+   * Close every direct question of one asker, because the target wrote to it. A question that no turn
+   * took yet stays open: the target cannot have answered it.
    * @param targetId - Session that was asked and now writes.
    * @param askerId - Session it writes to.
    */
   answered(targetId: SessionId, askerId: SessionId): void {
-    this.keep(targetId, question => question.askerId !== askerId || !question.claimed)
+    this.keep(targetId, question => question.thread !== undefined || question.askerId !== askerId || !question.claimed)
   }
 
   /**
-   * Take the questions whose asker must now get a copy; each is handed out once.
+   * Close every question of one thread, because the target posted there.
+   * @param targetId - Session that was asked and now posts.
+   * @param thread - the thread.
+   */
+  answeredIn(targetId: SessionId, thread: string): void {
+    this.keep(targetId, question => question.thread !== thread || !question.claimed)
+  }
+
+  /**
+   * Take the questions that must now get a copy; each is handed out once.
    * @param agent - a target that became idle.
    * @returns nothing while it has work left or after anything but a normal end.
    */
@@ -115,10 +137,16 @@ export class Questions {
     const target = this.targets.get(agent.id)
     if (target === undefined || agent.status !== 'idle' || this.states.of(agent.session).lastTurnEnd !== 'normal'
       || this.hasRunningSubagent(agent)) return []
-    const due = target.questions.flatMap(({ askerId, text, lastWords }) => lastWords === undefined ? [] : [{ askerId, text, lastWords }])
+    const due = target.questions.flatMap(question => question.lastWords === undefined ? [] : [{ ...question, lastWords: question.lastWords }])
     // A question that left the inbox outside a turn was removed there.
-    this.keep(agent.id, ({ claimed, lastWords, messageId }) => lastWords === undefined && (claimed || isQueued(agent, messageId)))
+    this.keep(agent.id, ({ claimed, lastWords, id }) => lastWords === undefined && (claimed || isQueued(agent, id)))
     return due
+  }
+
+  private add(targetId: SessionId, question: Question): void {
+    const target = this.targets.get(targetId) ?? { questions: [], words: '' }
+    target.questions.push(question)
+    this.targets.set(targetId, target)
   }
 
   private endTurn(id: SessionId, target: Target): void {
@@ -126,7 +154,7 @@ export class Questions {
     // With a running subagent the work on the question goes on: its result starts the next turn.
     if (agent === undefined || this.hasRunningSubagent(agent)) return
     for (const question of target.questions) {
-      if (question.claimed && !isQueued(agent, question.messageId)) question.lastWords ??= target.words
+      if (question.claimed && !isQueued(agent, question.id)) question.lastWords ??= target.words
     }
   }
 

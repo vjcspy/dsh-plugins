@@ -24,6 +24,7 @@ export type PeersErrorCode =
   | 'TARGET_NOT_ADDRESSABLE'
   | 'TARGET_UNAVAILABLE'
   | 'MESSAGING_OFF'
+  | 'THREAD_NOT_FOUND'
   | 'DELIVERY_FAILED'
 
 /** A refused tool call or an undeliverable request; nothing was queued by the refused operation. */
@@ -105,6 +106,15 @@ export class Eligibility {
   }
 
   /**
+   * @param agent - a loaded agent.
+   * @returns whether other agents and the Human can address it.
+   */
+  isLivePeer({ session }: Agent): boolean {
+    return !this.isArchived(session.id)
+      && this.isAddressable(session.header, this.states.of(session), this.ctx.sessionQuery.getListMetadata(session).blank)
+  }
+
+  /**
    * Check one loaded target synchronously, so that a delivery can follow without an `await` between.
    * @param agent - the agent registered for the target id.
    * @throws PeersError with the first code that applies.
@@ -124,8 +134,19 @@ export class Eligibility {
    * @throws PeersError with the first code that applies.
    */
   async target(caller: Agent, rawId: string, signal: AbortSignal): Promise<SessionHeader> {
+    if (rawId.trim() === caller.id) throw new PeersError('this is your own Session', 'TARGET_SELF')
+    return await this.find(rawId, signal)
+  }
+
+  /**
+   * Find a target that the Human or an agent named, and check it as {@link target} does.
+   * @param rawId - Session id.
+   * @param signal - cancellation of the stored lookup.
+   * @returns the header of the loaded or stored Session.
+   * @throws PeersError with the first code that applies.
+   */
+  async find(rawId: string, signal: AbortSignal): Promise<SessionHeader> {
     const id = brandString<SessionId>(rawId.trim())
-    if (id === caller.id) throw new PeersError('this is your own Session', 'TARGET_SELF')
     const live = this.ctx.agents.get(id)
     if (live !== undefined) {
       this.assertLive(live)

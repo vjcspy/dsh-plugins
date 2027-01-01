@@ -1,9 +1,10 @@
 /**
  * Facts about one Session that core does not publish: how its last turn ended, whether it takes part
- * in a debate, and whether its agent waits for an answer of the Human.
+ * in a debate, which thread posts it was told about, and whether its agent waits for an answer of the
+ * Human.
  *
- * The first two are a Session projection, so they survive a restart and can be read for an unloaded
- * Session from the state cache. The third is live only: it is unknown for a wait that began before
+ * All but the last are a Session projection, so they survive a restart and a rewind, and can be read for
+ * an unloaded Session from the state cache. The last is live only: it is unknown for a wait that began before
  * the plugin was loaded.
  *
  * @module dsh-session-peers/state
@@ -34,10 +35,55 @@ const peerStateSchema = z.object({
   debate: z.boolean(),
   /** Time of the newest turn or step boundary. */
   lastActivity: z.number().nullable(),
+  /** Step of the open turn. */
+  step: z.number().int().nullable(),
+  /** Thread posts that a notice of this plugin named in the log, as long as a notice could name them again. */
+  noticed: z.array(z.string()),
 })
+
+/** Source kind of the notices about threads and files. */
+export const NOTICE_KIND = 'session-peers-thread'
+
+/** Age at which a post is no longer announced. */
+export const NEWS_AGE = 86_400_000
+
+/** What one notice covers: exactly the posts and files that its lines name. */
+export interface NoticeCoverage {
+  readonly posts: readonly string[]
+  readonly files: readonly { readonly path: string; readonly session: string }[]
+}
+
+declare module '@deepseek-ai/dsh-llm/types' {
+  interface MessageSourceMap {
+    /** News from the threads and the file index, added to a step that runs anyway. */
+    'session-peers-thread': NoticeCoverage & {
+      readonly kind: 'session-peers-thread'
+      readonly form: 'notice'
+      readonly summary: string
+    }
+  }
+}
+
+/**
+ * @param source - source of a user message.
+ * @returns what it covers when it is a notice of this plugin. A loaded log may hold another shape.
+ */
+export function coverageOf(source: { readonly kind: string }): NoticeCoverage | undefined {
+  if (source.kind !== NOTICE_KIND) return undefined
+  const { posts, files } = source as Partial<NoticeCoverage>
+  return { posts: Array.isArray(posts) ? posts : [], files: Array.isArray(files) ? files : [] }
+}
 
 /** State of the `dshSessionPeers` projection. */
 export type PeerState = z.infer<typeof peerStateSchema>
+
+/**
+ * @param postId - id of a post.
+ * @returns its sequence number, which is the time it was written.
+ */
+export function seqOf(postId: string): number {
+  return Number(postId.slice(2))
+}
 
 /**
  * @param reason - recorded end of a turn.
@@ -58,19 +104,19 @@ export function turnEndOf(reason: TurnEndReason): PeerState['lastTurnEnd'] {
 
 const peerProjection = {
   key: STATE_KEY,
-  stateVersion: 1,
+  stateVersion: 2,
   stateSchema: peerStateSchema,
-  init: (): PeerState => ({ lastTurnEnd: 'none', stoppedTurn: null, debate: false, lastActivity: null }),
+  init: (): PeerState => ({ lastTurnEnd: 'none', stoppedTurn: null, debate: false, lastActivity: null, step: null, noticed: [] }),
   apply(state: PeerState, event): PeerState {
     switch (event.type) {
       case 'turn/start':
-        return { ...state, lastTurnEnd: 'none', stoppedTurn: null, lastActivity: event.time }
+        return { ...state, lastTurnEnd: 'none', stoppedTurn: null, lastActivity: event.time, step: null }
       case 'step/start':
-        return { ...state, lastActivity: event.time }
+        return { ...state, lastActivity: event.time, step: event.data.step }
       case 'turn/end': {
         const lastTurnEnd = turnEndOf(event.data.reason)
         return {
-          ...state, lastTurnEnd, lastActivity: event.time,
+          ...state, lastTurnEnd, lastActivity: event.time, step: null,
           stoppedTurn: lastTurnEnd === 'user_stop' ? event.data.turn : null,
         }
       }
@@ -79,8 +125,14 @@ const peerProjection = {
         return event.data.inherited === true && state.lastTurnEnd !== 'none'
           ? { ...state, lastTurnEnd: 'none', stoppedTurn: null }
           : state
-      case 'user/message':
+      case 'user/message': {
+        const posts = coverageOf(event.data.source)?.posts ?? []
+        if (posts.length > 0) {
+          const limit = event.time - NEWS_AGE
+          return { ...state, noticed: [...new Set([...state.noticed, ...posts])].filter(id => seqOf(id) > limit) }
+        }
         return !state.debate && (event.data.source.kind as string) === DEBATE_SOURCE_KIND ? { ...state, debate: true } : state
+      }
       default:
         return state
     }
