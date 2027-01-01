@@ -121,6 +121,9 @@ importers:
       '@deepseek-ai/cordis':
         specifier: link:../../../deepseek-harness/vendor/cordis
         version: link:../../../deepseek-harness/vendor/cordis
+      '@deepseek-ai/cordis-plugin-loader':
+        specifier: link:../../../deepseek-harness/vendor/loader
+        version: link:../../../deepseek-harness/vendor/loader
       '@deepseek-ai/dsh-agent':
         specifier: link:../../../deepseek-harness/packages/core/agent
         version: link:../../../deepseek-harness/packages/core/agent
@@ -133,12 +136,24 @@ importers:
       '@deepseek-ai/dsh-brand':
         specifier: link:../../../deepseek-harness/packages/util/brand
         version: link:../../../deepseek-harness/packages/util/brand
+      '@deepseek-ai/dsh-client-commands':
+        specifier: link:../../../deepseek-harness/packages/client/commands
+        version: link:../../../deepseek-harness/packages/client/commands
       '@deepseek-ai/dsh-client-connection':
         specifier: link:../../../deepseek-harness/packages/client/connection
         version: link:../../../deepseek-harness/packages/client/connection
       '@deepseek-ai/dsh-client-locale':
         specifier: link:../../../deepseek-harness/packages/client/locale
         version: link:../../../deepseek-harness/packages/client/locale
+      '@deepseek-ai/dsh-client-ui-chat':
+        specifier: link:../../../deepseek-harness/packages/client/ui-chat
+        version: link:../../../deepseek-harness/packages/client/ui-chat
+      '@deepseek-ai/dsh-client-ui-commands':
+        specifier: link:../../../deepseek-harness/packages/client/ui-commands
+        version: link:../../../deepseek-harness/packages/client/ui-commands
+      '@deepseek-ai/dsh-client-ui-conversation':
+        specifier: link:../../../deepseek-harness/packages/client/ui-conversation
+        version: link:../../../deepseek-harness/packages/client/ui-conversation
       '@deepseek-ai/dsh-client-ui-layout':
         specifier: link:../../../deepseek-harness/packages/client/ui-layout
         version: link:../../../deepseek-harness/packages/client/ui-layout
@@ -169,12 +184,18 @@ importers:
       '@deepseek-ai/dsh-client-ui-workspace':
         specifier: link:../../../deepseek-harness/packages/client/ui-workspace
         version: link:../../../deepseek-harness/packages/client/ui-workspace
+      '@deepseek-ai/dsh-cmdline':
+        specifier: link:../../../deepseek-harness/packages/boot/cmdline
+        version: link:../../../deepseek-harness/packages/boot/cmdline
       '@deepseek-ai/dsh-error':
         specifier: link:../../../deepseek-harness/packages/util/error
         version: link:../../../deepseek-harness/packages/util/error
       '@deepseek-ai/dsh-goal':
         specifier: link:../../../deepseek-harness/packages/goal/goal
         version: link:../../../deepseek-harness/packages/goal/goal
+      '@deepseek-ai/dsh-host-webserver':
+        specifier: link:../../../deepseek-harness/packages/host/webserver
+        version: link:../../../deepseek-harness/packages/host/webserver
       '@deepseek-ai/dsh-llm':
         specifier: link:../../../deepseek-harness/packages/llm/llm
         version: link:../../../deepseek-harness/packages/llm/llm

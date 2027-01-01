@@ -104,20 +104,76 @@ export interface ConfirmationView {
   readonly expiresAt: number
 }
 
+/** Where a one-time key works, and which way an external message came. The page calls the first one "This computer". */
+export type ExternalReach = 'this_machine' | 'internet'
+
+/** Setting `externalMessages`: `off` closes the route, `this_machine` only its public way. */
+export type ExternalSetting = 'off' | ExternalReach
+
+/**
+ * Source of an external message in the log. The message has two text blocks: a fixed introduction for the
+ * agent, then the words from outside, unchanged and untrusted.
+ */
+export interface ExternalMessageSource {
+  readonly kind: 'external-message'
+  readonly form: 'relay'
+  readonly keyId: string
+  readonly keyName: string
+  readonly via: ExternalReach
+}
+
+/**
+ * Why an external message waits for the Human.
+ *
+ * - `stopped`: the Human stopped the Session before or after the message arrived.
+ * - `interrupted`: DSH stopped, or the Session was loaded again, before the agent got it.
+ * - `unclear`: DSH cannot tell whether the agent got it.
+ * - `undeliverable`: see `problem`. Accept tries again.
+ */
+export type ExternalReason = 'stopped' | 'interrupted' | 'unclear' | 'undeliverable'
+
+/** An external message in the popup. Accept and Reject use `POST decide` with the same revision rule. */
+export interface ExternalRequestView {
+  readonly id: string
+  readonly revision: number
+  readonly state: RequestState
+  readonly target: SessionLabel & { readonly cwd: string | null }
+  readonly key: { readonly id: string; readonly name: string }
+  readonly via: ExternalReach
+  readonly text: string
+  readonly receivedAt: number
+  readonly reason: ExternalReason
+  /** What the target is now. Accept is about exactly this; the inputs that wait then run after the message. */
+  readonly stoppedTurn: StoppedTurn
+  readonly queuedInputs: QueuedInputs
+  readonly sandboxMode: Mode | 'unknown'
+  readonly problem: RequestProblem | null
+  readonly createdAt: number
+  /** `null` for `undeliverable`: it has no deadline, and the next start of DSH tries again. */
+  readonly expiresAt: number | null
+}
+
 /** `GET requests`: what waits for the Human, and the counters of the sidebar. Polled on every page. */
 export interface RequestsPayload {
   /** Plugin log lines do not reach the boot log, so the answer shows which version runs. */
   readonly version: string
   /** Setting `messaging`: agents may message and post. The Human can post in both cases. */
   readonly messaging: boolean
-  /** Length of `requests` and `confirmations` together: the counter "Waiting for you". */
+  /** Length of `requests`, `confirmations` and `external` together: the counter "Waiting for you". */
   readonly open: number
   /** Messages and posts of agents. */
   readonly requests: readonly RequestView[]
   /** Posts of the Human. */
   readonly confirmations: readonly ConfirmationView[]
+  /** Messages of tools outside DSH. */
+  readonly external: readonly ExternalRequestView[]
   /** `revision` is the one of `GET threads`; `unread` counts the threads with a post new to the Human. */
   readonly threads: { readonly revision: string; readonly unread: number }
+  /**
+   * Read `GET keys` again when `revision` changed. `waiting` counts the keys that wait for a message, and the ones
+   * whose message waits for the agent or for the Human.
+   */
+  readonly keys: { readonly revision: string; readonly waiting: number }
 }
 
 /** `POST decide` takes one decision about the revision that was on screen. */
@@ -129,11 +185,20 @@ export interface DecideBody {
 
 /** Answer to `POST decide`, also present on a `409 STALE_REVISION`. Which field is set follows the id. */
 export type DecidePayload =
-  | { readonly request: RequestView; readonly confirmation?: undefined }
-  | { readonly confirmation: ConfirmationView; readonly request?: undefined }
+  | { readonly request: RequestView; readonly confirmation?: undefined; readonly external?: undefined }
+  | { readonly confirmation: ConfirmationView; readonly request?: undefined; readonly external?: undefined }
+  | { readonly external: ExternalRequestView; readonly request?: undefined; readonly confirmation?: undefined }
 
 /** Who wrote a post. The title is the current one, or the one at writing time when the Session is gone. */
 export type Author = { readonly kind: 'human' } | { readonly kind: 'agent' } & SessionLabel
+
+/** A tool outside DSH. The creator of the key wrote the name; who sent the message is not known. */
+export interface ExternalAuthor {
+  readonly kind: 'external'
+  readonly keyId: string
+  readonly name: string
+  readonly via: ExternalReach
+}
 
 /** A file. `label` is relative to the directory of a known Session, or equal to the absolute `path`. */
 export interface FileRef {
@@ -145,6 +210,7 @@ export interface FileRef {
  * What happened to one post or direct message for one Session it was addressed to.
  *
  * - `waiting_for_step`: the target runs; it gets a notice in its next step, or a message when its turn ends before that.
+ * - `waits_for_run`: only an external message: the plugin keeps it until the agent is idle, then it gets a turn of its own.
  * - `sending`: the outcome is not recorded yet.
  * - `queued`: a message is in the inbox of the target.
  * - `in_log`: a notice or a `session_threads` result in the log of the target has it. Not a proof that the agent reacted to it.
@@ -156,7 +222,7 @@ export interface FileRef {
  *   again by itself; a notice tells a target that runs again about a post, and the state is then `in_log`.
  */
 export type DeliveryState =
-  | 'waiting_for_step' | 'sending' | 'queued' | 'in_log' | 'awaiting_human'
+  | 'waiting_for_step' | 'waits_for_run' | 'sending' | 'queued' | 'in_log' | 'awaiting_human'
   | 'rejected' | 'expired' | 'failed' | 'not_sent' | 'unknown'
 
 /** One addressed Session and what happened there. */
@@ -283,14 +349,14 @@ export interface ThreadPayload {
   readonly before: string | null
 }
 
-/** One post or direct message as a row names it. */
+/** One post, direct message or external message as a row names it. */
 export interface MessageEntry {
   readonly id: string
   readonly time: number
-  readonly author: Author
+  readonly author: Author | ExternalAuthor
   /** Empty only for a post that did nothing but what `change` says. */
   readonly text: string
-  /** `null`: a direct message of `session_message`. */
+  /** `null`: a direct message of `session_message`, or a message with an external author. */
   readonly thread: ThreadRef | null
   readonly copy: boolean
   /** Every addressed Session. */
@@ -302,7 +368,7 @@ export interface MessageEntry {
    * - `all`: the first post of a thread, also one with addressees.
    * - `human`: an agent names nobody in a thread of the Human.
    * - `thread`: every other reply that names nobody, for all who take part in the thread.
-   * - `null`: a reply with addressees, or a direct message.
+   * - `null`: a reply with addressees, a direct message or an external message.
    */
   readonly audience: 'all' | 'human' | 'thread' | null
   /** Session ids, only for a post that addressed nobody: who has it, as in `reach.inLog` of {@link PostView}. */
@@ -391,16 +457,86 @@ export interface SeenPayload {
   readonly unread: number
 }
 
-/** Why a route refused. `400`: `INVALID_*`; `404`: `*_NOT_FOUND`; `409`: `STALE_REVISION`, `CLIENT_ID_REUSED`. */
+/** One one-time key. The key itself is never here: only the answer that creates it has it. */
+export interface KeyView {
+  readonly id: string
+  readonly name: string
+  readonly session: SessionLabel
+  readonly reach: ExternalReach
+  readonly createdBy: 'human' | 'agent'
+  readonly createdAt: number
+  readonly expiresAt: number
+  /** `used`: see `message`. A used key never expires and cannot be revoked. */
+  readonly state: 'open' | 'used' | 'expired' | 'revoked'
+  /** When it was used, expired or was revoked; `null` while it is open. */
+  readonly endedAt: number | null
+  /** Its message, only for `used`. `requestId` as in {@link DeliveryView}. */
+  readonly message: {
+    readonly state: DeliveryState
+    readonly requestId: string | null
+    /** Sequence number of the message in the log of the Session, only for `in_log`. */
+    readonly seq: number | null
+  } | null
+}
+
+/** `GET keys`: the keys of all Sessions, newest first. */
+export interface KeysPayload {
+  /** What the setting allows. With `this_machine` no "Internet" key can be made, with `off` no key at all. */
+  readonly allowed: ExternalSetting
+  /**
+   * The address that an "Internet" key made on this page would get. Not `confirmed`: making the key confirms it.
+   * `null`: no page was open through a public address yet, so the Human cannot choose "Internet".
+   */
+  readonly internet: { readonly address: string; readonly confirmed: boolean } | null
+  readonly keys: readonly KeyView[]
+}
+
+/** `POST key`: the Human makes a key. */
+export interface CreateKeyBody {
+  readonly sessionId: string
+  /** 1 to 80 characters in one line. */
+  readonly name: string
+  /** 1 to 168. */
+  readonly validHours: number
+  readonly reach: ExternalReach
+  /** Only for `internet`, and then needed: the address of {@link KeysPayload} that was on screen. */
+  readonly address?: string
+}
+
+/** Answer to `POST key`, the only one that ever has the key. */
+export interface CreateKeyPayload {
+  readonly key: KeyView
+  /** The key alone. */
+  readonly secret: string
+  /** The text for the other tool, with the key in it. */
+  readonly prompt: string
+}
+
+/** `POST key-revoke`. Revoking a revoked key changes nothing and answers with it. */
+export interface RevokeKeyBody {
+  readonly id: string
+}
+
+/** Answer to `POST key-revoke`, also present on a `409 KEY_ENDED`. */
+export interface RevokeKeyPayload {
+  readonly key: KeyView
+}
+
+/**
+ * Why a route refused. `400`: `INVALID_*`; `404`: `*_NOT_FOUND`; `409`: `STALE_REVISION`, `CLIENT_ID_REUSED`, and for
+ * keys: `SESSION_REFUSED` (archived, a subagent, a debate or without a message), `TOO_MANY_KEYS`, `EXTERNAL_OFF` (the
+ * setting), `ADDRESS_CHANGED` (read `GET keys` again), `KEY_ENDED` (used or expired, so nothing to revoke).
+ */
 export type ErrorCode =
   | 'METHOD_NOT_ALLOWED' | 'UNSUPPORTED_MEDIA_TYPE'
-  | 'INVALID_DECISION' | 'INVALID_POST' | 'INVALID_SEEN' | 'INVALID_QUERY'
-  | 'REQUEST_NOT_FOUND' | 'THREAD_NOT_FOUND' | 'AGENT_NOT_FOUND'
+  | 'INVALID_DECISION' | 'INVALID_POST' | 'INVALID_SEEN' | 'INVALID_QUERY' | 'INVALID_KEY'
+  | 'REQUEST_NOT_FOUND' | 'THREAD_NOT_FOUND' | 'AGENT_NOT_FOUND' | 'KEY_NOT_FOUND'
+  | 'SESSION_REFUSED' | 'TOO_MANY_KEYS' | 'EXTERNAL_OFF' | 'ADDRESS_CHANGED' | 'KEY_ENDED'
   | 'STALE_REVISION' | 'CLIENT_ID_REUSED'
   | 'THREADS_UNAVAILABLE'
 
 /**
- * Envelope of every answer. `data` of a refusal is present on `409 STALE_REVISION` only.
+ * Envelope of every answer. `data` of a refusal is present on `409 STALE_REVISION` and `409 KEY_ENDED` only.
  * `503 THREADS_UNAVAILABLE`: the storage did not open; `requests` and `decide` still work. An answer
  * without this envelope comes from the channel itself: 401 without a credential, 403 for a guest.
  */
@@ -409,6 +545,12 @@ export type Answer<T> =
   | { readonly success: false; readonly error: { readonly code: ErrorCode; readonly message: string }; readonly data?: T }
 
 const BASE = '/api/dsh-session-peers'
+
+/**
+ * Header of every signed-in request with `location.origin` of the page. A proxy in front of the host replaces
+ * `Host` and `Origin`, so the page itself says under which address the Human opened it.
+ */
+export const PAGE_ORIGIN_HEADER = 'x-dsh-page-origin'
 
 /** `GET`, {@link RequestsPayload}. */
 export const REQUESTS_PATH = `${BASE}/requests`
@@ -426,3 +568,9 @@ export const MESSAGES_PATH = `${BASE}/messages`
 export const POST_PATH = `${BASE}/post`
 /** `POST` {@link SeenBody}, {@link SeenPayload}. */
 export const SEEN_PATH = `${BASE}/seen`
+/** `GET`, {@link KeysPayload}. */
+export const KEYS_PATH = `${BASE}/keys`
+/** `POST` {@link CreateKeyBody}, {@link CreateKeyPayload}. */
+export const KEY_PATH = `${BASE}/key`
+/** `POST` {@link RevokeKeyBody}, {@link RevokeKeyPayload}. */
+export const KEY_REVOKE_PATH = `${BASE}/key-revoke`

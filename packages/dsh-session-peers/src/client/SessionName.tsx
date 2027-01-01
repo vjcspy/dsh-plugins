@@ -21,6 +21,7 @@ const MAX_CHIPS = 3
 /** A message that arrived needs no mark. */
 const STATE_TAG = {
   waiting_for_step: 'tagNextStep',
+  waits_for_run: 'tagWaitsForRun',
   sending: 'tagSending',
   queued: undefined,
   in_log: undefined,

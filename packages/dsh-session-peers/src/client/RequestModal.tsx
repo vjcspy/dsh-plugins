@@ -12,10 +12,10 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { LOCALE_NAMESPACE } from './locales.ts'
-import { isConfirmation, useRequests } from './requests-store.ts'
+import { isConfirmation, isExternal, useRequests } from './requests-store.ts'
 import type { RequestsStore } from './requests-store.ts'
 import { UiProvider } from './ui.tsx'
-import { DecisionBody, DecisionButtons } from './WaitingView.tsx'
+import { DecisionBody, DecisionButtons, EXTERNAL } from './WaitingView.tsx'
 
 /** Props the renderer binds for the popup. */
 export type RequestModalProps = PropsLocale<typeof LOCALE_NAMESPACE>
@@ -41,9 +41,7 @@ export function createRequestModal(store: RequestsStore) {
         >{t('waiting', { count: requests.length })}</Button>
       )
     }
-    const [title, titleCounted] = isConfirmation(decision)
-      ? ['titleConfirm', 'titleConfirmCounted'] as const
-      : ['title', 'titleCounted'] as const
+    const title = t(isExternal(decision) ? EXTERNAL[decision.reason].title : isConfirmation(decision) ? 'titleConfirm' : 'title')
     return (
       <UiProvider t={t}>
         <Modal
@@ -52,7 +50,7 @@ export function createRequestModal(store: RequestsStore) {
           tone="warning"
           className="dsh-session-peers-dialog"
           contentClassName="dsh-session-peers-content"
-          title={visible.length > 1 ? t(titleCounted, { total: visible.length }) : t(title)}
+          title={visible.length > 1 ? t('titleCounted', { total: visible.length, title }) : title}
           closeLabel={t('later')}
           onClose={() => { store.postpone(decision.id) }}
           footer={<div className="dsh-session-peers-dialog-actions"><DecisionButtons store={store} decision={decision} /></div>}

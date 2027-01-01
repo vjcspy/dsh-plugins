@@ -22,7 +22,8 @@ function matching(entries: readonly MessageEntry[], { kind, query }: Pick<Place,
     (kind === 'all' || (kind === 'direct') === (thread === null))
     && (wanted === '' || [
       text, thread?.title ?? '', audience === 'human' || author.kind === 'human' ? t('you') : '',
-      ...[...author.kind === 'human' ? [] : [author], ...deliveries.map(({ session }) => session)].map(({ id, title }) => name(id, title)),
+      ...author.kind === 'external' ? [author.name] : [],
+      ...[...author.kind === 'agent' ? [author] : [], ...deliveries.map(({ session }) => session)].map(({ id, title }) => name(id, title)),
       ...reached.map(id => name(id, null)),
     ].some(part => part.toLowerCase().includes(wanted))))
 }

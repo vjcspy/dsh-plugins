@@ -12,7 +12,8 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, freezeMessage } from '@deepseek-ai/dsh-llm'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { WIDER_MODES } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
@@ -171,13 +172,14 @@ export class Delivery {
    * Put one message into the inbox of a loaded target. Synchronous, so that it can follow the
    * caller's last check directly.
    * @param target - the loaded agent.
-   * @param content - what agents wrote, or what the Human wrote.
-   * @param urgent - lets the message enter the running turn.
+   * @param content - what agents wrote, what the Human wrote, or a complete message from outside.
+   * @param urgent - lets the message enter the running turn. A message from outside never does: its caller has
+   * reserved the idle agent, and the message goes first into the turn that starts when the reservation ends.
    * @returns the identity of the queued message and when it runs.
    * @throws PeersError `DELIVERY_FAILED` when nothing was queued.
    */
-  admit(target: Agent, content: readonly [Letter, ...Letter[]] | HumanPost, urgent: boolean): Admission {
-    const message = 'thread' in content
+  admit(target: Agent, content: readonly [Letter, ...Letter[]] | HumanPost | UserMessage, urgent: boolean): Admission {
+    const message = 'role' in content ? freezeMessage(content) : 'thread' in content
       ? createUserMessage({
         // Only the constant prefix, the thread id and the words of the Human: nothing an agent wrote may get the authority of the Human.
         content: [
@@ -195,14 +197,17 @@ export class Delivery {
     const targetState = target.status
     const nextStep = targetState === 'running' && urgent
     if ('thread' in content) this.questions.asked(target.id, message.id, { askerId: null, ...content })
-    else {
+    else if (!('role' in content)) {
       for (const { sender, message: { kind, text, thread } } of content) {
         if (kind !== 'question') continue
         this.questions.asked(target.id, message.id, { askerId: sender.id, text, ...thread === undefined ? {} : { thread: thread.id } })
       }
     }
     try {
-      if (targetState === 'idle') {
+      if ('role' in content) {
+        target.inbox.prepend('next-turn', message)
+        target.wake()
+      } else if (targetState === 'idle') {
         target.followup(message)
       } else {
         // Registered first: the event that ends the turn must find the message.

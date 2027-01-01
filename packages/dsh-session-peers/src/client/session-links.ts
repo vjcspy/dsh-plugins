@@ -12,7 +12,14 @@ import type { Context } from '@deepseek-ai/cordis'
 // Type-only: the `ctx.sessions` and `ctx.workspaces` declarations.
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
-import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
+
+declare module '@deepseek-ai/dsh-api-session-controller/client' {
+  interface SessionReferenceSourceMap {
+    /** Reads the history back to an external message that the Human wants to see. */
+    externalMessage: unknown
+  }
+}
 
 /** Whether a click can open a Session. `unknown`: the lists are not here yet. */
 export type SessionState = 'open' | 'archived' | 'missing' | 'unknown'
@@ -87,6 +94,27 @@ export class SessionLinks {
    */
   open(id: string): void {
     if (this.stateOf(id) === 'open') this.core?.openSession(id)
+  }
+
+  /**
+   * Read the history of a Session back to one event, so that its row is in the chat. Nothing happens when that is not
+   * possible: the Human is in the Session then, only not at the row.
+   * @param id - Session id.
+   * @param seq - sequence number of the event in the log.
+   */
+  async reveal(id: string, seq: number): Promise<void> {
+    await this.core?.sessions
+      .using(id as SessionId, { source: 'externalMessage' }, ({ binding }) => binding.session.loadThrough(seq as SessionSeq))
+      .catch(() => undefined)
+  }
+
+  /**
+   * @param id - Session id.
+   * @returns whether a key can be made for it, as far as this browser knows; the host decides.
+   */
+  takesKey(id: string): boolean {
+    const row = this.row(id)
+    return row !== undefined && !row.blank && row.origin !== 'subagent' && row.origin !== 'side'
   }
 
   private row(id: string) {

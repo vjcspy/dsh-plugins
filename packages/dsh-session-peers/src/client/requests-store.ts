@@ -7,14 +7,14 @@
 
 import { useSyncExternalStore } from 'react'
 import { DECIDE_PATH, REQUESTS_PATH } from '../types.ts'
-import type { ConfirmationView, DecidePayload, RequestsPayload, RequestView } from '../types.ts'
+import type { ConfirmationView, DecidePayload, ExternalRequestView, RequestsPayload, RequestView } from '../types.ts'
 import { read, write } from './api.ts'
 import type { Failure } from './api.ts'
 
 const POLL_MS = 2_500
 
-/** One entry that waits for the Human: a message of an agent, or a post of his own that did not go out. */
-export type Decision = RequestView | ConfirmationView
+/** One entry that waits for the Human: a message of an agent, a post of his own that did not go out, or a message from outside. */
+export type Decision = RequestView | ConfirmationView | ExternalRequestView
 
 /**
  * @param decision - the entry.
@@ -22,6 +22,14 @@ export type Decision = RequestView | ConfirmationView
  */
 export function isConfirmation(decision: Decision): decision is ConfirmationView {
   return 'postId' in decision
+}
+
+/**
+ * @param decision - the entry.
+ * @returns whether a tool outside DSH sent it.
+ */
+export function isExternal(decision: Decision): decision is ExternalRequestView {
+  return 'via' in decision
 }
 
 /** What the popup, "Waiting for you" and the counters render. */
@@ -34,6 +42,8 @@ export interface PopupSnapshot {
   readonly firstSeen: ReadonlyMap<string, number>
   /** Threads with a post that is new to the Human. */
   readonly unread: number
+  /** One-time keys: `revision` is undefined until the first answer, `waiting` is the counter. */
+  readonly keys: { readonly revision: string | undefined; readonly waiting: number }
   /** Setting `messaging`, undefined until the first answer. */
   readonly messaging: boolean | undefined
   /** Whether the page or the tab is on screen; both show the waiting entries themselves. */
@@ -49,7 +59,7 @@ export interface PopupSnapshot {
 /** Shared state of every popup mount in this tab. */
 export class RequestsStore {
   private snapshot: PopupSnapshot = {
-    requests: [], postponed: new Set(), firstSeen: new Map(), unread: 0, messaging: undefined, surface: false,
+    requests: [], postponed: new Set(), firstSeen: new Map(), unread: 0, keys: { revision: undefined, waiting: 0 }, messaging: undefined, surface: false,
     failure: undefined, busy: undefined, error: undefined,
   }
   private readonly listeners = new Set<() => void>()
@@ -112,7 +122,7 @@ export class RequestsStore {
     this.update({ busy: request.id, error: undefined })
     const result = await write<DecidePayload>(DECIDE_PATH, { id: request.id, revision: request.revision, decision })
     // `409 STALE_REVISION` also carries the current entry; it replaces the one on screen.
-    const next = result.data?.request ?? result.data?.confirmation
+    const next = result.data?.request ?? result.data?.confirmation ?? result.data?.external
     let error: string | undefined
     let { requests } = this.snapshot
     if (next !== undefined) {
@@ -155,10 +165,10 @@ export class RequestsStore {
       this.update({ failure: result.failure })
       return
     }
-    const { requests, confirmations, threads, messaging } = result.data
+    const { requests, confirmations, external, threads, keys, messaging } = result.data
     this.apply(
-      [...requests, ...confirmations].sort((a, b) => a.createdAt - b.createdAt),
-      { unread: threads.unread, messaging, failure: undefined },
+      [...requests, ...confirmations, ...external].sort((a, b) => a.createdAt - b.createdAt),
+      { unread: threads.unread, keys, messaging, failure: undefined },
     )
   }
 
@@ -178,6 +188,7 @@ export class RequestsStore {
     // A poll without news must not render the page again.
     if (JSON.stringify(next.requests) === JSON.stringify(this.snapshot.requests)
       && next.unread === this.snapshot.unread && next.messaging === this.snapshot.messaging
+      && next.keys.revision === this.snapshot.keys.revision && next.keys.waiting === this.snapshot.keys.waiting
       && next.surface === this.snapshot.surface && next.failure?.message === this.snapshot.failure?.message
       && next.postponed.size === this.snapshot.postponed.size
       && next.busy === this.snapshot.busy && next.error === this.snapshot.error) return

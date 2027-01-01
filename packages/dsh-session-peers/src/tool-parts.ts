@@ -7,7 +7,9 @@
 import { ToolArgsError } from '@deepseek-ai/dsh-tools'
 import type { Briefs } from './brief.ts'
 import type { Eligibility } from './eligibility.ts'
+import type { Externals } from './external.ts'
 import type { Outbox } from './outbox.ts'
+import type { PeerStates } from './state.ts'
 import type { Store } from './store.ts'
 import type { Threads } from './threads.ts'
 import type { Touches } from './touches.ts'
@@ -23,6 +25,8 @@ export interface ToolDeps {
   readonly store: Store
   readonly threads: Threads
   readonly touches: Touches
+  readonly states: PeerStates
+  readonly externals: Externals
 }
 
 /** Schema of a text that can be unknown. */

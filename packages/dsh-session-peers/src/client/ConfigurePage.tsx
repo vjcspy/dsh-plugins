@@ -1,8 +1,9 @@
 /**
- * The configuration page: three switches, the expiry time of requests and the lifetime of threads.
+ * The configuration page: three switches, what one-time keys may do, the expiry time of requests and the
+ * lifetime of threads.
  *
- * The Plugins panel supplies the Host form, so the page owns no second write path. A switch is saved
- * at once; a number is saved with its button.
+ * The Plugins panel supplies the Host form, so the page owns no second write path. A switch and a
+ * choice are saved at once; a number is saved with its button.
  *
  * @module dsh-session-peers/client/ConfigurePage
  */
@@ -12,7 +13,8 @@ import { Button, Input, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { LOCALE_NAMESPACE } from './locales.ts'
+import type { ExternalSetting } from '../types.ts'
+import type { LOCALE_NAMESPACE, PeersLocaleKey } from './locales.ts'
 import type { Translate } from './ui.tsx'
 
 /** Props the renderer binds for this page. */
@@ -26,6 +28,11 @@ const NUMBERS = {
 
 type NumberKey = keyof typeof NUMBERS
 type SwitchKey = 'messaging' | 'announce' | 'fileNotices'
+type SettingKey = SwitchKey | NumberKey | 'externalMessages'
+
+const EXTERNAL_TEXT = {
+  off: 'externalOff', this_machine: 'externalHere', internet: 'externalEverywhere',
+} as const satisfies Record<ExternalSetting, PeersLocaleKey>
 
 function NumberSetting({ t, name, saved, locked, save }: {
   readonly t: Translate
@@ -75,6 +82,7 @@ function NumberSetting({ t, name, saved, locked, save }: {
  * @returns the page.
  */
 export function ConfigurePage({ t, form, view }: ConfigurePageProps) {
+  const externalId = useId()
   const [error, setError] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   if (view === 'summary') return <>{t('summary')}</>
@@ -84,10 +92,10 @@ export function ConfigurePage({ t, form, view }: ConfigurePageProps) {
   }
   if (state.status === 'loading') return <p className="dsh-session-peers-hint">{t('loading')}</p>
 
-  const value = state.value as Partial<Record<SwitchKey | NumberKey, unknown>> | undefined
+  const value = state.value as Partial<Record<SettingKey, unknown>> | undefined
   const locked = !state.writable || busy
 
-  const save = async (key: SwitchKey | NumberKey, next: boolean | number): Promise<boolean> => {
+  const save = async (key: SettingKey, next: boolean | number | string): Promise<boolean> => {
     setBusy(true)
     setError(undefined)
     try {
@@ -121,6 +129,21 @@ export function ConfigurePage({ t, form, view }: ConfigurePageProps) {
       {toggle('messaging')}
       {toggle('announce')}
       {toggle('fileNotices')}
+      <div className="dsh-session-peers-row">
+        <div>
+          <label className="dsh-session-peers-label" htmlFor={externalId}>{t('externalMessages')}</label>
+          <p className="dsh-session-peers-hint">{t('externalMessagesHint')}</p>
+        </div>
+        <select
+          id={externalId}
+          className="dsh-session-peers-select"
+          value={typeof value?.externalMessages === 'string' ? value.externalMessages : 'internet'}
+          disabled={locked}
+          onChange={(event) => { void save('externalMessages', event.target.value) }}
+        >
+          {Object.entries(EXTERNAL_TEXT).map(([option, text]) => <option key={option} value={option}>{t(text)}</option>)}
+        </select>
+      </div>
       {number('requestTtlMinutes')}
       {number('threadRetentionDays')}
       {state.writable ? null : <p className="dsh-session-peers-hint">{t('readOnly')}</p>}

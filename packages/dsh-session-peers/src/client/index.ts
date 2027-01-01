@@ -1,19 +1,22 @@
 /**
  * Browser half: the page "Agent Threads" with its row in the left sidebar, the tab in the right sidebar,
- * the consent popup on every page, and the row's configuration page.
+ * the consent popup on every page, the row's configuration page, the card of an external message in the chat,
+ * and the "+" entry of the composer with the dialog that makes a one-time key.
  *
  * Every contribution is a Cordis effect, so a hot unload removes them together. All data comes from the
  * plugin's own routes: a Session-scoped remote call would load the target. The popup must work without the
- * page and the tab, so the services that only they need are injected apart.
+ * other surfaces, so the services that only they need are injected apart.
  *
  * @module dsh-session-peers/client
  */
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-// Type-only: the `ctx.sessions`, `ctx.workspaces`, `ctx.locale`, `ctx.configForms`, `ctx.slots`, `ctx.layout`, `ctx.uiWorkspace` and
-// `ctx.sidebarRightTabs` declarations, and the slots this half registers into.
+// Type-only: the declarations of the services on `ctx`, and the slots this half registers into.
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-client-commands/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
+import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
+import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -23,7 +26,13 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { ConfigurePage } from './ConfigurePage.tsx'
-import { ThreadsIcon } from './icons.tsx'
+import { createExternalCard } from './ExternalCard.tsx'
+import { ExternalJump } from './external-jump.ts'
+import { externalMessageDefinition } from './external-message.ts'
+import { KeyIcon, ThreadsIcon } from './icons.tsx'
+import { createKeyDialog } from './KeyDialog.tsx'
+import type { KeyListDeps } from './KeyList.tsx'
+import { KeysStore } from './keys-store.ts'
 import { en, LOCALE_NAMESPACE, zh } from './locales.ts'
 import type { PeersLocaleKey } from './locales.ts'
 import { RequestsStore } from './requests-store.ts'
@@ -92,11 +101,47 @@ export function apply(ctx: ClientContext): void {
     )
   })
 
+  let uncover = (): void => {}
+  ctx.inject(['sidebarRight'], ({ sidebarRight }) => {
+    uncover = () => { if (sidebarRight.isFullscreen()) sidebarRight.toggleExpanded() }
+    return () => { uncover = () => {} }
+  })
+  const jump = new ExternalJump(() => { uncover() })
+  ctx.inject(['uiConversation'], (inner) => {
+    inner.effect(() => inner.uiConversation.events.register(externalMessageDefinition), `${PLUGIN_ID}: external messages`)
+    inner.effect(() => inner.slots.inject('conversation.chat.node', () => inner.slots.register({
+      name: 'conversation.chat.node', key: 'external-message', locale: LOCALE_NAMESPACE,
+    }, createExternalCard(jump))), `${PLUGIN_ID}: card of an external message`)
+  })
+
+  const keys = new KeysStore(requests)
+  const keyList: KeyListDeps = {
+    keys,
+    showMessage: ({ id, session, message }) => {
+      links.open(session.id)
+      // First the history, so that the chat does not open and grow after the jump.
+      if (message?.seq != null) void links.reveal(session.id, message.seq).then(() => { jump.to(id) })
+    },
+  }
+  ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay', id: `${PLUGIN_ID}.key`, locale: LOCALE_NAMESPACE,
+  }, createKeyDialog(keys, links))), `${PLUGIN_ID}: key dialog`)
+  ctx.inject(['commandUi'], (inner) => {
+    inner.effect(() => inner.commandUi.register({
+      name: 'one-time-key',
+      label: () => t('keyCommand'),
+      description: () => t('keyCommandHint'),
+      icon: KeyIcon,
+      available: ({ sessionId }) => links.takesKey(sessionId),
+      ui: { kind: 'action', run: ({ sessionId }) => { keys.open(sessionId) } },
+    }), `${PLUGIN_ID}: "+" entry of the composer`)
+  })
+
   const store = new ThreadsStore()
   let openPage = (): void => {}
   ctx.inject(['layout'], (inner) => {
     const { layout } = inner
-    const page = createThreadsPage({ store, requests, links, settings: ctx.configForms.get(PLUGIN_ID) })
+    const page = createThreadsPage({ ...keyList, store, requests, links, settings: ctx.configForms.get(PLUGIN_ID) })
     inner.effect(() => inner.slots.inject('main', () => {
       const dispose = inner.slots.register({ name: 'main', key: PANEL_ID, locale: LOCALE_NAMESPACE }, page)
       openPage = () => { layout.selectPanel(PANEL_ID) }
@@ -125,6 +170,6 @@ export function apply(ctx: ClientContext): void {
     }), `${PLUGIN_ID}: tab kind`)
     inner.effect(() => inner.slots.inject('sidebar.right.pane.tab', () => inner.slots.register({
       name: 'sidebar.right.pane.tab', key: PLUGIN_ID, locale: LOCALE_NAMESPACE,
-    }, createThreadsTab({ store, requests, links, openPage: () => { openPage() } }))), `${PLUGIN_ID}: tab`)
+    }, createThreadsTab({ ...keyList, store, requests, links, openPage: () => { openPage() } }))), `${PLUGIN_ID}: tab`)
   })
 }

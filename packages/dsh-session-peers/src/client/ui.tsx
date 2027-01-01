@@ -28,7 +28,6 @@ interface Ui {
   /** By Session id. An agent that is missing here cannot be addressed. */
   readonly agents: ReadonlyMap<string, AgentView>
   readonly links: SessionLinks
-  readonly labels: MarkdownLabels
 }
 
 const UiContext = createContext<Ui | undefined>(undefined)
@@ -60,7 +59,6 @@ export function UiProvider({ t, agents = NO_AGENTS, links = NO_LINKS, children }
     now,
     agents: new Map(agents.map(agent => [agent.id, agent])),
     links,
-    labels: markdownLabels(t),
   }), [t, now, agents, links])
   return <UiContext value={value}>{children}</UiContext>
 }
@@ -127,20 +125,30 @@ function markdownLabels(t: Translate): MarkdownLabels {
 }
 
 /**
- * Render a text that an agent or the Human wrote. `MarkdownText` shows raw HTML as text, but it loads
- * every absolute image address by itself. U+2060 (word joiner) between `!` and `[` turns an image into a
+ * Render a text that an agent, the Human or a tool outside DSH wrote. `MarkdownText` shows raw HTML as text, but it
+ * loads every absolute image address by itself. U+2060 (word joiner) between `!` and `[` turns an image into a
  * plain link, so that reading a message never causes a request to an address in it.
+ * @param props.t - translator.
  * @param props.text - untrusted Markdown.
  * @returns the rendered text.
  */
-export const PeerText = memo(function PeerText({ text }: { readonly text: string }) {
-  const { labels } = useUi()
+export const MessageText = memo(function MessageText({ t, text }: { readonly t: Translate; readonly text: string }) {
   return (
     <div className="dsh-session-peers-text">
-      <MarkdownText text={text.replaceAll('![', '!\u2060[')} labels={labels} variant="compact" />
+      <MarkdownText text={text.replaceAll('![', '!\u2060[')} labels={markdownLabels(t)} variant="compact" />
     </div>
   )
 })
+
+/**
+ * Render {@link MessageText} inside a surface of this plugin.
+ * @param props.text - untrusted Markdown.
+ * @returns the rendered text.
+ */
+export function PeerText({ text }: { readonly text: string }) {
+  const { t } = useUi()
+  return <MessageText t={t} text={text} />
+}
 
 /**
  * @param t - translator.

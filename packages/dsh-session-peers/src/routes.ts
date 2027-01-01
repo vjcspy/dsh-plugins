@@ -11,16 +11,21 @@ import { isAbsolute } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import { PeersError } from './eligibility.ts'
+import type { Externals } from './external.ts'
+import { isLoopbackName } from './external-route.ts'
 import type { PeerRequests } from './requests.ts'
 import { HUMAN } from './store.ts'
 import type { Store } from './store.ts'
 import { LIMITS } from './threads.ts'
 import type { Threads } from './threads.ts'
-import { AGENT_PATH, DECIDE_PATH, MESSAGES_PATH, POST_PATH, REQUESTS_PATH, SEEN_PATH, THREAD_PATH, THREADS_PATH } from './types.ts'
-import type {
-  AgentPayload, DecideBody, DecidePayload, ErrorCode, MessagesPayload, PostBody, PostPayload, Recipient, RequestsPayload, SeenBody,
-  SeenPayload, ThreadPayload, ThreadsPayload,
+import {
+  AGENT_PATH, DECIDE_PATH, KEY_PATH, KEY_REVOKE_PATH, KEYS_PATH, MESSAGES_PATH, PAGE_ORIGIN_HEADER, POST_PATH, REQUESTS_PATH, SEEN_PATH, THREAD_PATH, THREADS_PATH,
 } from './types.ts'
+import type {
+  AgentPayload, CreateKeyBody, CreateKeyPayload, DecideBody, DecidePayload, ErrorCode, KeysPayload, MessagesPayload, PostBody, PostPayload,
+  Recipient, RequestsPayload, RevokeKeyPayload, SeenBody, SeenPayload, ThreadPayload, ThreadsPayload,
+} from './types.ts'
+import { keyView } from './views.ts'
 import type { Views } from './views.ts'
 
 /** Both verbs reach each route, so a wrong one gets `405` instead of the `404` of the channel. */
@@ -33,6 +38,7 @@ export interface RouteDeps {
   readonly store: Store
   readonly threads: Threads
   readonly views: Views
+  readonly externals: Externals
   /** @returns whether agents may message now. */
   readonly messaging: () => boolean
 }
@@ -67,6 +73,12 @@ function refuse({ status, code, message, data }: Refusal, allow?: string): Respo
 }
 
 type Fields = Readonly<Record<string, unknown>>
+
+/** The public address the page was opened under, or `null` when it is none that a tool outside could use. */
+function publicOrigin(value: string | null): string | null {
+  const url = value === null ? null : URL.parse(value)
+  return url !== null && url.protocol === 'https:' && url.origin === value && !isLoopbackName(url.hostname) ? value : null
+}
 
 function fieldsOf(value: unknown): Fields {
   return typeof value === 'object' && value !== null ? value as Fields : {}
@@ -132,6 +144,26 @@ function seenOf(body: Fields): SeenBody {
   return { threadId, seq: seq as number }
 }
 
+function keyOrderOf(body: Fields): CreateKeyBody {
+  const { sessionId, name, validHours, reach, address } = body
+  if (typeof sessionId !== 'string' || typeof name !== 'string' || typeof validHours !== 'number'
+    || (reach !== 'this_machine' && reach !== 'internet') || (reach === 'internet' ? typeof address !== 'string' : address !== undefined)) {
+    throw new Refusal(400, 'INVALID_KEY', 'the body must be {"sessionId": string, "name": string, "validHours": integer, "reach": "this_machine"} or the same with "reach": "internet" and "address": string')
+  }
+  return { sessionId, name, validHours, reach, ...typeof address === 'string' ? { address } : {} }
+}
+
+/** Why a key was not made, in the words of the contract. */
+function keyRefusal({ code, message }: PeersError): Refusal {
+  switch (code) {
+    case 'INVALID_KEY': return new Refusal(400, code, message)
+    case 'EXTERNAL_OFF': return new Refusal(409, code, message)
+    case 'TOO_MANY_KEYS': return new Refusal(409, code, message)
+    case 'TARGET_NOT_FOUND': return new Refusal(404, 'AGENT_NOT_FOUND', message)
+    default: return new Refusal(409, 'SESSION_REFUSED', message)
+  }
+}
+
 function idOf(query: URLSearchParams): string {
   const id = query.get('id')
   if (id === null || id === '') throw new Refusal(400, 'INVALID_QUERY', 'the query needs id')
@@ -150,8 +182,11 @@ function fromOf(query: URLSearchParams): number | undefined {
  * @param ctx - Host context owning the `connection` service.
  * @param deps - what the routes answer with.
  */
-export function registerRoutes(ctx: Context, { version, requests, store, threads, views, messaging }: RouteDeps): void {
-  const register = (path: string, method: typeof METHODS[number], answer: (input: URLSearchParams | Fields, signal: AbortSignal) => Promise<unknown>): void => {
+export function registerRoutes(ctx: Context, { version, requests, store, threads, views, externals, messaging }: RouteDeps): void {
+  const register = (
+    path: string, method: typeof METHODS[number],
+    answer: (input: URLSearchParams | Fields, signal: AbortSignal, here: string | null) => Promise<unknown>,
+  ): void => {
     const route: ConnectionFetchRoute = {
       path,
       methods: METHODS,
@@ -163,9 +198,12 @@ export function registerRoutes(ctx: Context, { version, requests, store, threads
         if (method === 'POST' && request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
           return refuse(new Refusal(415, 'UNSUPPORTED_MEDIA_TYPE', `${path} takes application/json`))
         }
+        // Only a proposal: the Human sees the address and confirms it with a key.
+        const here = publicOrigin(request.headers.get(PAGE_ORIGIN_HEADER))
+        if (here !== null) store.proposeAddress(here)
         try {
           const input = method === 'GET' ? new URL(request.url).searchParams : fieldsOf(await request.json().catch(() => undefined))
-          return json(200, { success: true, data: await answer(input, request.signal) })
+          return json(200, { success: true, data: await answer(input, request.signal, here) })
         } catch (error) {
           if (error instanceof Refusal) return refuse(error)
           ctx.logger.warn(`${method} ${path} failed`, error)
@@ -178,23 +216,32 @@ export function registerRoutes(ctx: Context, { version, requests, store, threads
       return () => { void dispose() }
     }, `dsh-session-peers: ${path}`)
   }
-  const get = (path: string, answer: (query: URLSearchParams, signal: AbortSignal) => Promise<unknown>): void => {
-    register(path, 'GET', (input, signal) => answer(input as URLSearchParams, signal))
+  const get = (path: string, answer: (query: URLSearchParams, signal: AbortSignal, here: string | null) => Promise<unknown>): void => {
+    register(path, 'GET', (input, signal, here) => answer(input as URLSearchParams, signal, here))
   }
-  const post = (path: string, answer: (body: Fields, signal: AbortSignal) => Promise<unknown>): void => {
-    register(path, 'POST', (input, signal) => answer(input as Fields, signal))
+  const post = (path: string, answer: (body: Fields, signal: AbortSignal, here: string | null) => Promise<unknown>): void => {
+    register(path, 'POST', (input, signal, here) => answer(input as Fields, signal, here))
   }
 
-  get(REQUESTS_PATH, async (_query, signal): Promise<RequestsPayload> => {
+  get(REQUESTS_PATH, async (_query, signal, here): Promise<RequestsPayload> => {
     const waiting = requests.list()
     let counters = { revision: '', unread: 0 }
+    let keys = { revision: '', waiting: 0 }
     try {
       counters = { revision: (await views.overview(signal)).revision, unread: views.unread() }
     } catch (error) {
       // The popup must work without the threads.
       ctx.logger.warn('the thread counters cannot be read', error)
     }
-    return { version, messaging: messaging(), open: waiting.requests.length + waiting.confirmations.length, ...waiting, threads: counters }
+    try {
+      keys = views.keyCounters(here)
+    } catch (error) {
+      ctx.logger.warn('the counters of the one-time keys cannot be read', error)
+    }
+    return {
+      version, messaging: messaging(), open: waiting.requests.length + waiting.confirmations.length + waiting.external.length, ...waiting,
+      threads: counters, keys,
+    }
   })
   post(DECIDE_PATH, async (body): Promise<DecidePayload> => {
     const { id, revision, decision } = decisionOf(body)
@@ -233,6 +280,28 @@ export function registerRoutes(ctx: Context, { version, requests, store, threads
     const view = await views.single(result.postId, signal)
     if (view === undefined) throw new Error(`post ${result.postId} is gone`)
     return { ...view, repeated: result.repeated }
+  })
+  get(KEYS_PATH, async (_query, _signal, here): Promise<KeysPayload> => views.keys(here))
+  post(KEY_PATH, async (body, signal, here): Promise<CreateKeyPayload> => {
+    const order = keyOrderOf(body)
+    const { proposed, confirmed } = store.addresses()
+    if (order.address !== undefined && ![here, proposed, ...confirmed].includes(order.address)) {
+      throw new Refusal(409, 'ADDRESS_CHANGED', 'this is not the public address of this host any more; read the keys again')
+    }
+    try {
+      const { key, secret, prompt } = await externals.create({ ...order, createdBy: 'human' }, signal)
+      return { key: keyView(key), secret, prompt }
+    } catch (error) {
+      throw error instanceof PeersError ? keyRefusal(error) : error
+    }
+  })
+  post(KEY_REVOKE_PATH, async ({ id }): Promise<RevokeKeyPayload> => {
+    if (typeof id !== 'string') throw new Refusal(400, 'INVALID_KEY', 'the body must be {"id": string}')
+    const key = await externals.revoke(id)
+    if (key === undefined) throw new Refusal(404, 'KEY_NOT_FOUND', `no key "${id}"`)
+    const view = { key: keyView(key) }
+    if (view.key.state !== 'revoked') throw new Refusal(409, 'KEY_ENDED', 'the key was used or has expired, so there is nothing to revoke', view)
+    return view
   })
   post(SEEN_PATH, async (body): Promise<SeenPayload> => {
     const { threadId, seq } = seenOf(body)

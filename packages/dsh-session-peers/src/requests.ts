@@ -5,7 +5,8 @@
  * shows; every change of either raises the `revision`, and a decision names the revision it is about.
  * A post of the Human gets a request of its own when its recipient shows something the Human had not seen:
  * it shares the revision and the expiry, but nobody is told about its outcome and permissions play no role.
- * The store lives in memory: a host restart drops the open requests, and the sender can send again.
+ * These two live in memory: a host restart drops the open requests, and the sender can send again. A message
+ * from outside shares the popup and the revision only: `external.ts` stores it with its decision and its deadline.
  *
  * @module dsh-session-peers/requests
  */
@@ -23,7 +24,7 @@ import type { Delivery, Letter, Sender } from './delivery.ts'
 import type { Eligibility } from './eligibility.ts'
 import type { Outcome } from './store.ts'
 import type {
-  ConfirmationView, DecidePayload, GateFacts, RequestMessage, RequestProblem, RequestState, RequestView, ThreadRef,
+  ConfirmationView, DecidePayload, ExternalReach, ExternalReason, ExternalRequestView, GateFacts, RequestMessage, RequestProblem, RequestState, RequestView, ThreadRef,
 } from './types.ts'
 
 /** Answer to one decision. */
@@ -46,6 +47,26 @@ export interface PendingPost {
   readonly text: string
   /** Called with every later state of this delivery. */
   readonly report: (outcome: Outcome) => void
+}
+
+/** A message from outside that needs the Human. */
+export interface PendingExternal {
+  readonly key: { readonly id: string; readonly name: string }
+  readonly via: ExternalReach
+  readonly text: string
+  readonly receivedAt: number
+  readonly reason: ExternalReason
+  readonly problem: RequestProblem | null
+  /** `null`: it waits without an end. */
+  readonly deadline: number | null
+  /** @returns turn of the last Stop now: a newer one is a new fact, also when a later turn has hidden it. */
+  readonly stop: () => number | null
+  /** Store the Accept and go on with the delivery; rejects when nothing was stored. May ask again. */
+  readonly accept: (stop: number | null) => Promise<void>
+  /** Store the Reject; rejects when nothing was stored. */
+  readonly reject: () => Promise<void>
+  /** Called when the deadline is over. */
+  readonly expired: () => void
 }
 
 interface RequestBase {
@@ -77,7 +98,13 @@ interface Confirmation extends RequestBase {
   readonly post: PendingPost
 }
 
-type AnyRequest = PeerRequest | Confirmation
+interface ExternalRequest extends RequestBase {
+  readonly from: 'external'
+  readonly asked: PendingExternal
+  stop: number | null
+}
+
+type AnyRequest = PeerRequest | Confirmation | ExternalRequest
 
 /** Live values of the plugin configuration. */
 export interface RequestPolicy {
@@ -216,10 +243,40 @@ export class PeerRequests {
   }
 
   /**
-   * List what waits for the Human, with facts read now.
-   * @returns the requests of agents and the posts of the Human, each oldest first.
+   * Show a message from outside, or show it again with new facts. Its request has the id of its key.
+   * @param asked - the message and its decisions.
+   * @param header - header of the target.
+   * @param targetTitle - its title.
    */
-  list(): { readonly requests: RequestView[]; readonly confirmations: ConfirmationView[] } {
+  askExternal(asked: PendingExternal, header: SessionHeader, targetTitle: string | null): void {
+    const { id } = asked.key
+    const before = this.requests.get(id)
+    clearTimeout(before?.timer)
+    const base = this.create(header, targetTitle, this.delivery.facts(undefined, header, this.ctx.agents.get(header.id)))
+    const request: ExternalRequest = {
+      ...base, id, from: 'external', asked, stop: asked.stop(), state: asked.problem === null ? 'pending' : 'failed', problem: asked.problem,
+      // Grows across a restart too, so that no open page can decide about another state.
+      revision: Math.max(base.createdAt, (before?.revision ?? 0) + 1),
+      expiresAt: asked.deadline ?? Infinity,
+    }
+    this.requests.set(id, request)
+    this.armExpiry(request)
+  }
+
+  /**
+   * Close the request of a message from outside that nobody can decide any more.
+   * @param id - key id.
+   */
+  dropExternal(id: string): void {
+    clearTimeout(this.requests.get(id)?.timer)
+    this.requests.delete(id)
+  }
+
+  /**
+   * List what waits for the Human, with facts read now.
+   * @returns the requests of agents, the posts of the Human and the messages from outside, each oldest first.
+   */
+  list(): { readonly requests: RequestView[]; readonly confirmations: ConfirmationView[]; readonly external: ExternalRequestView[] } {
     const open = [...this.requests.values()].filter(isOpen)
     for (const request of open) this.refresh(request)
     // Reading can expire a request.
@@ -227,6 +284,7 @@ export class PeerRequests {
     return {
       requests: views.flatMap(({ request }) => request === undefined ? [] : [request]),
       confirmations: views.flatMap(({ confirmation }) => confirmation === undefined ? [] : [confirmation]),
+      external: views.flatMap(({ external }) => external === undefined ? [] : [external]),
     }
   }
 
@@ -246,6 +304,11 @@ export class PeerRequests {
       this.refresh(request)
       if (!isOpen(request)) return { status: 'ok', view: this.view(request) }
       if (request.revision !== revision) return { status: 'stale', view: this.view(request) }
+      if (request.from === 'external') {
+        await this.decideExternal(request, decision)
+        // The delivery may have asked again, and then another request has its place.
+        return { status: 'ok', view: this.view(this.requests.get(id) ?? request) }
+      }
       if (decision === 'reject') {
         this.settle(request, 'rejected')
         this.note(request, 'The Human rejected', 'Do not send the same message again unless something changed.')
@@ -262,12 +325,29 @@ export class PeerRequests {
     return { status: 'ok', view: this.view(request) }
   }
 
+  private async decideExternal(request: ExternalRequest, decision: 'accept' | 'reject'): Promise<void> {
+    const { asked, state, revision } = request
+    request.state = 'delivering'
+    request.acceptedRevision = revision
+    const stored = decision === 'accept' ? asked.accept(request.stop) : asked.reject()
+    request.settled = stored.catch(() => {})
+    try {
+      await stored
+    } catch (error) {
+      // Nothing was decided, so the same decision must be possible again.
+      request.state = state
+      delete request.acceptedRevision
+      throw error
+    }
+    if (this.requests.get(request.id) === request) this.settle(request, decision === 'accept' ? 'done' : 'rejected')
+  }
+
   /**
    * Load the target, check again and admit what was accepted.
    * @param request - the request in state `delivering`.
    * @param shown - the facts the popup showed.
    */
-  private async deliver(request: AnyRequest, shown: GateFacts): Promise<void> {
+  private async deliver(request: PeerRequest | Confirmation, shown: GateFacts): Promise<void> {
     const { id } = request.header
     // A message added while the target loads is not what the Human accepted.
     const batch = request.from === 'agent' ? request.messages.filter(({ state }) => state === 'unsent') : []
@@ -352,6 +432,7 @@ export class PeerRequests {
 
   private armExpiry(request: AnyRequest): void {
     clearTimeout(request.timer)
+    if (!Number.isFinite(request.expiresAt)) return
     request.timer = setTimeout(() => {
       // A running delivery checks the expiry itself once the target is loaded.
       if (request.state !== 'delivering' && isOpen(request)) this.expire(request)
@@ -367,8 +448,11 @@ export class PeerRequests {
       return
     }
     const facts = this.factsOf(request, this.ctx.agents.get(request.header.id))
-    if (JSON.stringify(facts) === JSON.stringify(request.facts)) return
+    const stop = request.from === 'external' ? request.asked.stop() : null
+    const isSameStop = request.from !== 'external' || request.stop === stop
+    if (isSameStop && JSON.stringify(facts) === JSON.stringify(request.facts)) return
     request.facts = facts
+    if (request.from === 'external') request.stop = stop
     request.revision++
   }
 
@@ -387,6 +471,9 @@ export class PeerRequests {
   /** Report the state of everything that was not queued. */
   private report(request: AnyRequest, outcome: Outcome): void {
     if (request.from === 'human') request.post.report(outcome)
+    else if (request.from === 'external') {
+      if (outcome.state === 'expired') request.asked.expired()
+    }
     else for (const { state, report } of request.messages) if (state === 'unsent') report(outcome)
   }
 
@@ -399,8 +486,8 @@ export class PeerRequests {
 
   /** Inform the sender without waking it; a sender that is gone is not loaded for this. */
   private note(request: AnyRequest, what: string, advice: string): void {
-    // The Human sees the state of an own post in its thread.
-    if (request.from === 'human') return
+    // The Human sees the state of an own post in its thread, and an outside tool gets no answer.
+    if (request.from !== 'agent') return
     const sender = this.ctx.agents.get(request.sender.id)
     if (sender === undefined) return
     const unsent = request.messages.filter(({ state }) => state === 'unsent')
@@ -439,6 +526,15 @@ export class PeerRequests {
     if (request.from === 'human') {
       const { thread, postId, text } = request.post
       return { confirmation: { ...common, thread, postId, text, stoppedTurn: facts.stoppedTurn, queuedInputs: facts.queuedInputs } }
+    }
+    if (request.from === 'external') {
+      const { key, via, text, receivedAt, reason } = request.asked
+      return {
+        external: {
+          ...common, key, via, text, receivedAt, reason, stoppedTurn: facts.stoppedTurn, queuedInputs: facts.queuedInputs,
+          sandboxMode: facts.sandboxMode, expiresAt: request.asked.deadline,
+        },
+      }
     }
     return {
       request: {

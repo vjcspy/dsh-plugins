@@ -9,6 +9,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { isPeer, PeersError } from './eligibility.ts'
+import { registerExternalTool } from './external-tool.ts'
 import { peek } from './peek.ts'
 import { registerThreadTools } from './thread-tools.ts'
 import { count, NEXT, nullableText } from './tool-parts.ts'
@@ -16,7 +17,7 @@ import type { ToolDeps } from './tool-parts.ts'
 import { COVERAGE, resolveFiles } from './touches.ts'
 import type { Touches, Writer } from './touches.ts'
 
-const TOOL_NAMES = ['session_peers', 'session_peek', 'session_message', 'session_thread_post', 'session_threads'] as const
+const TOOL_NAMES = ['session_peers', 'session_peek', 'session_message', 'session_thread_post', 'session_threads', 'session_external_key'] as const
 
 const MESSAGE_LIMIT = 20_000
 
@@ -130,7 +131,7 @@ export function registerTools(ctx: Context, deps: ToolDeps): void {
               type: 'object',
               additionalProperties: false,
               properties: {
-                role: { type: 'string', enum: ['human', 'other_agent', 'assistant'], required: true },
+                role: { type: 'string', enum: ['human', 'other_agent', 'external', 'assistant'], required: true },
                 time: { type: 'string', required: true },
                 text: { type: 'string', required: true },
               },
@@ -234,6 +235,7 @@ export function registerTools(ctx: Context, deps: ToolDeps): void {
   })), 'dsh-session-peers: session_message')
 
   registerThreadTools(ctx, tools, deps)
+  registerExternalTool(ctx, tools, deps)
 
   ctx.tools.include(tools)
   const grant = (agent: Agent): void => { tools.set(agent, isPeer(agent.session.header) ? TOOL_NAMES : []) }

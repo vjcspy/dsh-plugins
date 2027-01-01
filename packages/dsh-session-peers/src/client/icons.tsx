@@ -34,3 +34,9 @@ export const EveryoneIcon = glyph('M2.5 6.5v3h2.3l5.2 3v-9l-5.2 3zM12.3 6a3 3 0 
 export const ToIcon = glyph('M3 8h10M9.5 4.5 13 8l-3.5 3.5')
 /** Files. */
 export const FileIcon = glyph('M4 2.5h5l3 3v8H4zM9 2.5v3h3')
+/** From a tool outside DSH. */
+export const OutsideIcon = glyph('M9 2.5h3A1.5 1.5 0 0 1 13.5 4v8a1.5 1.5 0 0 1-1.5 1.5H9M1.8 8h7.7M6.7 5.2 9.5 8l-2.8 2.8')
+/** One-time keys. */
+export const KeyIcon = glyph('M5.3 7.9a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6M7.3 8.7 13 3M10.2 5.8l1.9 1.9M12.1 3.9l1.4 1.4')
+/** This computer. */
+export const ComputerIcon = glyph('M2.5 2.5h11a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1M5 14.5h6')

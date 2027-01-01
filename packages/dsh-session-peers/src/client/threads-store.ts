@@ -55,7 +55,7 @@ export interface Loaded<T> {
 }
 
 /** View of the full page. `agents` exists only where the navigation has no room for the agents. */
-export type View = 'threads' | 'messages' | 'waiting' | 'files' | 'agents' | 'agent'
+export type View = 'threads' | 'messages' | 'keys' | 'waiting' | 'files' | 'agents' | 'agent'
 
 /** Where the Human is on one surface. */
 export interface Place {
@@ -69,6 +69,8 @@ export interface Place {
   readonly flow: 'all' | 'sent' | 'received'
   /** Filter of the log. */
   readonly kind: 'all' | 'threads' | 'direct'
+  /** Filter of the one-time keys. */
+  readonly keys: 'waiting' | 'all'
   readonly query: string
 }
 
@@ -98,7 +100,7 @@ export interface ThreadsSnapshot {
   readonly drafts: ReadonlyMap<string, Draft>
 }
 
-const START: Place = { view: 'threads', agent: undefined, thread: undefined, opened: false, filter: 'open', flow: 'all', kind: 'all', query: '' }
+const START: Place = { view: 'threads', agent: undefined, thread: undefined, opened: false, filter: 'open', flow: 'all', kind: 'all', keys: 'waiting', query: '' }
 const EMPTY: Draft = { title: '', text: '', files: [], to: new Map(), sending: false, failure: undefined, attempt: undefined }
 
 /** `crypto.randomUUID` is missing on a page that is served by plain HTTP from another machine. */

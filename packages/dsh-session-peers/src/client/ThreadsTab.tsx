@@ -1,20 +1,22 @@
 /**
- * The tab in the right sidebar: what waits for the Human, the threads and the direct messages of the
- * Session that is open. A thread opens in place.
+ * The tab in the right sidebar: what waits for the Human, the threads, the one-time keys and the direct
+ * messages of the Session that is open. A thread opens in place.
  *
  * @module dsh-session-peers/client/ThreadsTab
  */
 
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { Button, IconChevronLeftOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import { Conversation } from './Conversation.tsx'
 import { LeaveIcon } from './icons.tsx'
+import { KeySection } from './KeyList.tsx'
+import type { KeyListDeps } from './KeyList.tsx'
 import type { LOCALE_NAMESPACE, PeersLocaleKey } from './locales.ts'
 import { FlowRow } from './MessageRow.tsx'
-import { isConfirmation, useRequests } from './requests-store.ts'
+import { isConfirmation, isExternal, useRequests } from './requests-store.ts'
 import type { Decision, RequestsStore } from './requests-store.ts'
 import type { SessionLinks } from './session-links.ts'
 import { matchingThreads, ThreadList } from './ThreadList.tsx'
@@ -24,7 +26,7 @@ import { UiProvider, useUi } from './ui.tsx'
 import { DecisionCard } from './WaitingView.tsx'
 
 /** What the tab needs from the plugin. */
-export interface ThreadsTabDeps {
+export interface ThreadsTabDeps extends KeyListDeps {
   readonly store: ThreadsStore
   readonly requests: RequestsStore
   readonly links: SessionLinks
@@ -39,15 +41,16 @@ const EMPTY_KEY = {
 } as const satisfies Record<Place['filter'], PeersLocaleKey>
 
 const concerns = (decision: Decision, session: string): boolean =>
-  decision.target.id === session || (!isConfirmation(decision) && decision.sender.id === session)
+  decision.target.id === session || (!isConfirmation(decision) && !isExternal(decision) && decision.sender.id === session)
 
-function Tab({ store, requests, openPage, session }: ThreadsTabDeps & { readonly session: string }) {
+function Tab({ store, requests, links, keys, showMessage, openPage, session, isVisible }: ThreadsTabDeps & { readonly session: string; readonly isVisible: boolean }) {
   const { t } = useUi()
   const board = useThreads(store, state => state.board)
   const failure = useThreads(store, state => state.failure)
   const flow = useThreads(store, ({ agents }) => agents.get(session))
   const place = useThreads(store, () => store.place(session))
   const decisions = useRequests(requests).requests.filter(decision => concerns(decision, session))
+  const takesKey = useSyncExternalStore(links.subscribe, () => links.takesKey(session))
   useEffect(() => store.showAgent(session), [store, session])
   const scroll = useKeptScroll<HTMLDivElement>(store, `${session} list`)
   const go = useCallback((change: Partial<Place>) => { store.go(session, change) }, [store, session])
@@ -60,7 +63,8 @@ function Tab({ store, requests, openPage, session }: ThreadsTabDeps & { readonly
     ? board?.threads.filter(({ id, participants }) =>
       reached.has(id) || participants.some(author => author.kind === 'agent' && author.id === session))
     : undefined
-  const direct = flow?.data?.entries.filter(({ thread }) => thread === null) ?? []
+  // The keys above say the same about a message from outside.
+  const direct = flow?.data?.entries.filter(({ thread, author }) => thread === null && author.kind !== 'external') ?? []
   const thread = place.opened ? place.thread : undefined
 
   const startThread = (): void => {
@@ -109,6 +113,7 @@ function Tab({ store, requests, openPage, session }: ThreadsTabDeps & { readonly
               onNew={startThread}
               onRetry={() => { void store.refresh() }}
             />
+            <KeySection deps={{ keys, showMessage }} session={session} takesKey={takesKey} isVisible={isVisible} />
             {direct.length === 0
               ? null
               : (
@@ -137,6 +142,6 @@ export function createThreadsTab(deps: ThreadsTabDeps) {
     const { visible } = useTabInfo().tab
     useEffect(() => visible ? store.watch() : undefined, [store, visible])
     useEffect(() => visible ? requests.cover() : undefined, [requests, visible])
-    return <UiProvider t={t} agents={agents} links={links}><Tab {...deps} key={sessionId} session={sessionId} /></UiProvider>
+    return <UiProvider t={t} agents={agents} links={links}><Tab {...deps} key={sessionId} session={sessionId} isVisible={visible} /></UiProvider>
   }
 }

@@ -1,6 +1,6 @@
 /**
  * What the plugin keeps across a restart: the posts of all threads, the direct messages, who read how
- * far, and which files a Session wrote.
+ * far, which files a Session wrote, and the one-time keys with the messages that came with them.
  *
  * A thread has no record of its own. It is computed from its posts, so that creating, replying,
  * resolving and reopening are one durable write each. Reads come from an index in memory that follows
@@ -76,6 +76,60 @@ const touchSchema = z.object({
   agent: z.string(),
 })
 
+/** How a message from outside goes on; `external.ts` owns the changes. */
+const externalMessageSchema = z.object({
+  /** The complete message, made once: every later step uses this one. */
+  message: z.object({
+    id: z.string(),
+    role: z.literal('user'),
+    content: z.array(z.object({ type: z.literal('text'), text: z.string() })),
+    source: z.object({
+      kind: z.literal('external-message'), form: z.literal('relay'), keyId: z.string(), keyName: z.string(),
+      via: z.enum(['this_machine', 'internet']),
+    }),
+  }),
+  receivedAt: z.number(),
+  state: z.enum(['waiting', 'handed_over', 'asks', 'failed', 'in_log', 'rejected', 'undecided', 'gone']),
+  /** Turn of the last Stop when it arrived; absent until the Session was loaded. */
+  metStop: z.number().int().nullable().optional(),
+  /** The Human accepted it, knowing this last Stop. */
+  accepted: z.object({ stop: z.number().int().nullable() }).optional(),
+  /** Length of the Session log when the message was handed over. */
+  handedOverAt: z.number().int().optional(),
+  /** Why and until when it waits for the Human. */
+  reason: z.enum(['stopped', 'interrupted', 'unclear']).optional(),
+  deadline: z.number().optional(),
+  problem: problem.optional(),
+  /** Its place in the log of the Session. */
+  seq: z.number().int().optional(),
+})
+
+const externalSchema = z.object({
+  id: z.string(),
+  /** SHA-256 of the key. The key itself is never stored. */
+  hash: z.string(),
+  name: z.string(),
+  session: label,
+  reach: z.enum(['this_machine', 'internet']),
+  /** Public address it works at, only for `internet`. */
+  address: z.string().optional(),
+  createdBy: z.enum(['human', 'agent']),
+  createdAt: z.number(),
+  expiresAt: z.number(),
+  revokedAt: z.number().optional(),
+  message: externalMessageSchema.optional(),
+})
+
+const addressesSchema = z.object({
+  /** Address of the newest signed-in page that came through a tunnel and is not confirmed. */
+  proposed: z.string().optional(),
+  /** Confirmed by the Human, the newest one last. Older ones stay, because keys may still name them. */
+  confirmed: z.array(z.string()),
+})
+
+/** The only key of the table `addresses`. */
+const PUBLIC = 'public'
+
 const peersDomain = defineDomain({
   name: 'dsh_session_peers',
   version: 1,
@@ -86,6 +140,8 @@ const peersDomain = defineDomain({
     direct: domainTable<string, Direct>(directSchema),
     reads: domainTable<string, Record<string, number>>(z.record(z.string(), z.number())),
     touches: domainTable<string, Touch[]>(z.array(touchSchema)),
+    external: domainTable<string, External>(externalSchema),
+    addresses: domainTable<string, Addresses>(addressesSchema),
   },
 })
 
@@ -97,6 +153,20 @@ export type Post = z.infer<typeof postSchema>
 export type Direct = z.infer<typeof directSchema>
 /** One change of a file by a file tool. */
 export type Touch = z.infer<typeof touchSchema>
+/** One stored one-time key, with its message once it was used. */
+export type External = z.infer<typeof externalSchema>
+/** The message that came with a key. */
+export type ExternalMessage = z.infer<typeof externalMessageSchema>
+/** Public addresses of this host. */
+export type Addresses = z.infer<typeof addressesSchema>
+
+/**
+ * @param message - a message from outside.
+ * @returns whether nothing changes its state any more.
+ */
+export function isSettled({ state }: ExternalMessage): boolean {
+  return state === 'in_log' || state === 'rejected' || state === 'undecided' || state === 'gone'
+}
 
 /** A change of a delivery; absent fields are cleared, except `woke` and `messageId`. */
 export interface Outcome {
@@ -136,6 +206,7 @@ export class Store {
   messages = 0
   private readonly threads = new Map<string, Post[]>()
   private readonly byId = new Map<string, Post>()
+  private readonly keys = new Map<string, External>()
   private lastSeq = 0
   private readonly ctx: Context
   private readonly domain: Domain<typeof peersDomain>
@@ -257,6 +328,77 @@ export class Store {
     })))
   }
 
+  /** @returns every one-time key. */
+  externals(): External[] {
+    return [...this.keys.values()]
+  }
+
+  /**
+   * @param id - key id.
+   * @returns the stored key.
+   */
+  external(id: string): External | undefined {
+    return this.keys.get(id)
+  }
+
+  /**
+   * Store a key or a change of it. It is visible at once, and taken back when the write fails.
+   * @param key - the complete record.
+   * @returns when it is durable; rejects when it is not.
+   */
+  async saveExternal(key: External): Promise<void> {
+    const before = this.keys.get(key.id)
+    this.indexKey(key)
+    try {
+      await this.domain.table('external').put(key.id, key)
+    } catch (error) {
+      if (this.keys.get(key.id) === key) {
+        if (before === undefined) this.keys.delete(key.id)
+        else this.indexKey(before)
+      }
+      throw error
+    }
+  }
+
+  /**
+   * Store a change that is already true, so it stays in memory when the write fails.
+   * @param key - the complete record.
+   */
+  keepExternal(key: External): void {
+    this.indexKey(key)
+    this.contain('one-time key', this.domain.table('external').put(key.id, key))
+  }
+
+  /** @returns the public addresses. */
+  addresses(): Addresses {
+    return this.domain.table('addresses').get(PUBLIC) ?? { confirmed: [] }
+  }
+
+  /**
+   * Remember the address of a signed-in page as a proposal.
+   * @param address - origin of the page.
+   */
+  proposeAddress(address: string): void {
+    const { proposed, confirmed } = this.addresses()
+    if (proposed !== address && !confirmed.includes(address)) {
+      this.contain('public address', this.domain.table('addresses').put(PUBLIC, { confirmed, proposed: address }))
+    }
+  }
+
+  /**
+   * Open the public way at an address. The caller has the decision of the Human.
+   * @param address - origin of the public page.
+   * @returns when it is durable.
+   */
+  async confirmAddress(address: string): Promise<void> {
+    const { proposed, confirmed } = this.addresses()
+    if (confirmed.at(-1) === address) return
+    await this.domain.table('addresses').put(PUBLIC, {
+      confirmed: [...confirmed.filter(other => other !== address), address],
+      ...proposed === undefined || proposed === address ? {} : { proposed },
+    })
+  }
+
   /**
    * @param reader - Session id or {@link HUMAN}.
    * @returns the newest `seq` it read, per thread.
@@ -341,7 +483,14 @@ export class Store {
     this.messages++
   }
 
+  private indexKey(key: External): void {
+    this.keys.set(key.id, key)
+    this.version++
+    this.messages++
+  }
+
   private async recover(): Promise<void> {
+    for (const [, key] of this.domain.table('external').entries()) this.indexKey(key)
     const posts = this.domain.table('posts')
     const direct = this.domain.table('direct')
     for (const [id, post] of posts.entries()) {
@@ -374,6 +523,11 @@ export class Store {
     }
     const old = [...this.domain.table('direct').entries()].filter(([, { seq }]) => seq < limit)
     await this.domain.table('direct').deleteMany(old.map(([id]) => id))
+    const ended = this.externals().filter(({ message, revokedAt, expiresAt }) => message === undefined
+      ? (revokedAt ?? expiresAt) < Date.now() - DAY
+      : isSettled(message) && message.receivedAt < limit).map(({ id }) => id)
+    await this.domain.table('external').deleteMany(ended)
+    for (const id of ended) this.keys.delete(id)
     for (const [id, touches] of this.domain.table('touches').entries()) {
       const kept = touches.filter(({ time }) => time >= Date.now() - TOUCH_AGE)
       if (kept.length === 0) await this.domain.table('touches').delete(id)

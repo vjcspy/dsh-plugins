@@ -30,6 +30,7 @@ const MAX_FILES = 6
 
 const STATE_TEXT = {
   waiting_for_step: { key: 'waitingForStep', Icon: IconClockOutlineRegular, tone: undefined },
+  waits_for_run: { key: 'waitingForRun', Icon: IconClockOutlineRegular, tone: undefined },
   sending: { key: 'sendingTo', Icon: IconClockOutlineRegular, tone: undefined },
   queued: { key: 'delivered', Icon: IconEyeOutlineRegular, tone: undefined },
   in_log: { key: 'delivered', Icon: IconEyeOutlineRegular, tone: undefined },

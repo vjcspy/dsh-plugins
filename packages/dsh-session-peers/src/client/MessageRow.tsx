@@ -7,9 +7,10 @@
 
 import { memo, useEffect, useRef, useState } from 'react'
 import { extractMarkdownPlainText } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { FlowEntry, MessageEntry } from '../types.ts'
+import type { Author, FlowEntry, MessageEntry } from '../types.ts'
 import { Avatar } from './Avatar.tsx'
-import { DirectIcon, EveryoneIcon, ReceivedIcon, SentIcon, ThreadsIcon, ToIcon } from './icons.tsx'
+import { ExternalTag, Outside, VIA } from './External.tsx'
+import { DirectIcon, EveryoneIcon, KeyIcon, ReceivedIcon, SentIcon, ThreadsIcon, ToIcon } from './icons.tsx'
 import { AuthorChip, AuthorName, Count, SessionNames, StateTag, useKnown } from './SessionName.tsx'
 import { clock, counted, PeerText, useUi } from './ui.tsx'
 
@@ -33,21 +34,23 @@ const Preview = memo(function Preview({ text, onCut }: { readonly text: string; 
 })
 
 /** Where a message stands and what it says: its beginning, and all of it on request. */
-function Body({ entry: { thread, copy, text }, onOpenThread }: {
+function Body({ entry: { author, thread, copy, text }, onOpenThread }: {
   readonly entry: MessageEntry
   readonly onOpenThread: ((id: string) => void) | undefined
 }) {
   const { t } = useUi()
   const [whole, setWhole] = useState(false)
   const [isCut, setIsCut] = useState(false)
-  const place = thread === null
-    ? <p className="dsh-session-peers-place"><DirectIcon size={14} /><span>{t('directMessage')}</span></p>
-    : (
-      <button type="button" className="dsh-session-peers-place" aria-label={t('openThread', { title: thread.title })} onClick={() => { onOpenThread?.(thread.id) }}>
-        <ThreadsIcon size={14} />
-        <span>{thread.title}</span>
-      </button>
-    )
+  const place = author.kind === 'external'
+    ? <p className="dsh-session-peers-place"><KeyIcon size={14} /><span>{t(VIA[author.via].sent)}{t('withKey')}</span></p>
+    : thread === null
+      ? <p className="dsh-session-peers-place"><DirectIcon size={14} /><span>{t('directMessage')}</span></p>
+      : (
+        <button type="button" className="dsh-session-peers-place" aria-label={t('openThread', { title: thread.title })} onClick={() => { onOpenThread?.(thread.id) }}>
+          <ThreadsIcon size={14} />
+          <span>{thread.title}</span>
+        </button>
+      )
   return (
     <div className="dsh-session-peers-flow-body">
       {onOpenThread === undefined ? null : place}
@@ -100,6 +103,19 @@ function Receivers({ entry: { text, change, deliveries, audience, reached }, inL
   )
 }
 
+/** The name of a key where an agent has its chip. It is no link: nobody knows who sent the message. */
+function ExternalChip({ name }: { readonly name: string }) {
+  return (
+    <span className="dsh-session-peers-stop">
+      <span className="dsh-session-peers-session" data-kind="external" title={name}><Outside size={18} /><span>{name}</span></span>
+    </span>
+  )
+}
+
+function KnownAvatar({ who }: { readonly who: Author }) {
+  return <Avatar who={useKnown(who)} />
+}
+
 /**
  * Render one message that an agent sent or received.
  * @param props.entry - the message.
@@ -108,7 +124,7 @@ function Receivers({ entry: { text, change, deliveries, audience, reached }, inL
  */
 export function FlowRow({ entry, onOpenThread }: { readonly entry: FlowEntry; readonly onOpenThread?: (id: string) => void }) {
   const { t, now } = useUi()
-  const { direction, text, deliveries } = entry
+  const { direction, author, text, deliveries } = entry
   const isSent = direction === 'sent'
   const Icon = isSent ? SentIcon : ReceivedIcon
   return (
@@ -117,7 +133,9 @@ export function FlowRow({ entry, onOpenThread }: { readonly entry: FlowEntry; re
       <div className="dsh-session-peers-route">
         {isSent
           ? null
-          : text === '' ? <AuthorChip who={entry.author} /> : <span className="dsh-session-peers-lead"><span>{t('flowFrom')}</span><AuthorChip who={entry.author} /></span>}
+          : author.kind === 'external'
+            ? <><span className="dsh-session-peers-lead"><span>{t('flowFrom')}</span><ExternalChip name={author.name} /></span><ExternalTag t={t} /></>
+            : text === '' ? <AuthorChip who={author} /> : <span className="dsh-session-peers-lead"><span>{t('flowFrom')}</span><AuthorChip who={author} /></span>}
         {isSent || text === '' ? <Receivers entry={entry} /> : null}
       </div>
       <span className="dsh-session-peers-flow-end">
@@ -139,10 +157,15 @@ export const LogRow = memo(function LogRow({ entry, onOpenThread }: {
   readonly entry: MessageEntry
   readonly onOpenThread: (id: string) => void
 }) {
+  const { t } = useUi()
+  const { author } = entry
   return (
     <article className="dsh-session-peers-log" data-message={entry.id}>
-      <Avatar who={useKnown(entry.author)} />
-      <div className="dsh-session-peers-route"><AuthorName who={entry.author} /><Receivers entry={entry} inLog /></div>
+      {author.kind === 'external' ? <Outside size={28} /> : <KnownAvatar who={author} />}
+      <div className="dsh-session-peers-route">
+        {author.kind === 'external' ? <><b title={author.name}>{author.name}</b><ExternalTag t={t} /></> : <AuthorName who={author} />}
+        <Receivers entry={entry} inLog />
+      </div>
       <span className="dsh-session-peers-flow-end">
         <time dateTime={new Date(entry.time).toISOString()}>{clock(entry.time, entry.time)}</time>
       </span>

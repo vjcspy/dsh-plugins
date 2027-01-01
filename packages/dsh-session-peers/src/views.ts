@@ -11,14 +11,15 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { Briefs } from './brief.ts'
 import type { Eligibility } from './eligibility.ts'
+import { isOpen } from './external.ts'
 import type { PeerRequests } from './requests.ts'
 import { HUMAN } from './store.ts'
-import type { DeliveryRecord, Direct, Post, Store } from './store.ts'
+import type { DeliveryRecord, Direct, External, Post, Store } from './store.ts'
 import type { Thread, Threads } from './threads.ts'
 import type { Touches } from './touches.ts'
 import type {
-  AgentPayload, AgentView, Author, DeliveryView, FileRef, FlowEntry, MessageEntry, MessagesPayload, PostView,
-  SessionLabel, SharedFileView, ThreadPayload, ThreadsPayload, ThreadView,
+  AgentPayload, AgentView, Author, DeliveryState, DeliveryView, ExternalSetting, FileRef, FlowEntry, KeysPayload, KeyView, MessageEntry,
+  MessagesPayload, PostView, RequestsPayload, SessionLabel, SharedFileView, ThreadPayload, ThreadsPayload, ThreadView,
 } from './types.ts'
 
 const DAY = 86_400_000
@@ -35,10 +36,36 @@ export interface ViewDeps {
   readonly briefs: Briefs
   readonly eligibility: Eligibility
   readonly requests: PeerRequests
+  /** @returns the setting `externalMessages` now. */
+  readonly setting: () => ExternalSetting
 }
 
-/** A stored post with its thread, or a stored direct message. */
-type Message = { readonly thread: Thread; readonly record: Post } | { readonly thread: null; readonly record: Direct }
+/** A stored post with its thread, a stored direct message, or a key whose message arrived. `seq` orders them. */
+type Message =
+  | { readonly seq: number; readonly thread: Thread; readonly record: Post }
+  | { readonly seq: number; readonly thread: null; readonly record: Direct }
+  | { readonly seq: number; readonly external: External }
+
+/** What one delivery shows, of a stored record or of a message from outside. */
+type Delivered = Omit<DeliveryRecord, 'state' | 'messageId'> & { readonly state: DeliveryState }
+
+/** The states of a message from outside, in the words of every other delivery. */
+const STATE_OF_EXTERNAL: Readonly<Record<NonNullable<External['message']>['state'], DeliveryState>> = {
+  waiting: 'waits_for_run', handed_over: 'queued', asks: 'awaiting_human', failed: 'failed', in_log: 'in_log', rejected: 'rejected',
+  undecided: 'expired', gone: 'failed',
+}
+
+/** The delivery of a message from outside. Its request in the popup has the id of its key. */
+function deliveryOf({ id, session, message }: External): Delivered {
+  const state = message === undefined ? 'sending' : STATE_OF_EXTERNAL[message.state]
+  return {
+    session, state, woke: state === 'queued' || state === 'in_log',
+    ...message?.state === 'asks' || message?.state === 'failed' ? { requestId: id } : {},
+    ...message?.state === 'gone'
+      ? { problem: { code: 'TARGET_GONE', message: 'The Session was deleted before its agent got the message.' } }
+      : message?.problem === undefined ? {} : { problem: message.problem },
+  }
+}
 
 /** The Sessions of one answer: current titles, and the directories that make paths short. */
 class Directory {
@@ -64,7 +91,7 @@ class Directory {
     return { path, label: root === undefined ? path : relative(root, path) }
   }
 
-  delivery({ session, state, woke, requestId, problem }: DeliveryRecord): DeliveryView {
+  delivery({ session, state, woke, requestId, problem }: Delivered): DeliveryView {
     return { session: this.label(session), state, woke, requestId: requestId ?? null, problem: problem ?? null }
   }
 }
@@ -112,6 +139,37 @@ export class Views {
   }
 
   /**
+   * @param here - public address of the page that asks, when it came through one.
+   * @returns the one-time keys, newest first, and where a new one can work.
+   */
+  keys(here: string | null): KeysPayload {
+    const { store, briefs, setting } = this.deps
+    const { proposed, confirmed } = store.addresses()
+    const address = here ?? confirmed.at(-1) ?? proposed
+    return {
+      allowed: setting(),
+      internet: address === undefined ? null : { address, confirmed: confirmed.includes(address) },
+      keys: store.externals().sort((a, b) => b.createdAt - a.createdAt).map((key) => {
+        const agent = this.ctx.agents.get(brandString<SessionId>(key.session.id))
+        return keyView(key, agent === undefined ? null : briefs.title(agent.session))
+      }),
+    }
+  }
+
+  /**
+   * @param here - public address of the page that asks, when it came through one.
+   * @returns what tells the page to read the keys again, and how many wait for a message or with one.
+   */
+  keyCounters(here: string | null): RequestsPayload['keys'] {
+    const payload = this.keys(here)
+    return {
+      revision: createHash('sha256').update(JSON.stringify(payload)).digest('base64url').slice(0, 16),
+      waiting: payload.keys.filter(({ state, message }) =>
+        state === 'open' || message?.state === 'waits_for_run' || message?.state === 'queued' || (message?.requestId ?? null) !== null).length,
+    }
+  }
+
+  /**
    * @param id - thread id.
    * @param before - post id of an older page.
    * @param signal - cancellation of the lookup of stored Sessions.
@@ -146,12 +204,13 @@ export class Views {
       ...threads.all().flatMap(thread => thread.posts
         .filter(({ author, deliveries, noticed, seq }) => author?.id === id || noticed.includes(id)
           || (marks[thread.id] ?? 0) >= seq || deliveries.some(({ session }) => session.id === id))
-        .map(record => ({ thread, record }))),
+        .map(record => ({ seq: record.seq, thread, record }))),
       ...store.directs()
         .filter(({ sender, delivery }) => sender.id === id || delivery.session.id === id)
-        .map(record => ({ thread: null, record })),
+        .map(record => ({ seq: record.seq, thread: null, record })),
+      ...this.external().filter(({ external }) => external.session.id === id),
     ]
-    messages.sort((a, b) => b.record.seq - a.record.seq)
+    messages.sort((a, b) => b.seq - a.seq)
     const entries = messages.slice(0, PAGE_SIZE).map((message): FlowEntry => {
       const entry = this.entry(message, directory)
       if (entry.author.kind === 'agent' && entry.author.id === id) return { ...entry, direction: 'sent' }
@@ -170,13 +229,14 @@ export class Views {
     const revisionFor = (from: number | null | undefined): string => `${this.boot} ${store.messages} ${from}`
     if (since === revisionFor(from)) return { unchanged: true, revision: since }
     const all: Message[] = [
-      ...threads.all().flatMap(thread => thread.posts.map(record => ({ thread, record }))),
-      ...store.directs().map(record => ({ thread: null, record })),
+      ...threads.all().flatMap(thread => thread.posts.map(record => ({ seq: record.seq, thread, record }))),
+      ...store.directs().map(record => ({ seq: record.seq, thread: null, record })),
+      ...this.external(),
     ]
-    all.sort((a, b) => b.record.seq - a.record.seq)
-    const wanted = from === undefined ? 0 : all.filter(({ record }) => record.seq >= from).length
+    all.sort((a, b) => b.seq - a.seq)
+    const wanted = from === undefined ? 0 : all.filter(({ seq }) => seq >= from).length
     const listed = all.slice(0, Math.min(Math.max(wanted, LOG_PAGE), LOG_LIMIT))
-    const first = listed.at(-1)?.record.seq ?? null
+    const first = listed.at(-1)?.seq ?? null
     const isCut = listed.length === LOG_LIMIT
     const directory = new Directory([])
     return {
@@ -184,7 +244,7 @@ export class Views {
       revision: revisionFor(first),
       from: first,
       entries: listed.map(message => this.entry(message, directory)),
-      older: isCut || listed.length === all.length ? null : all[Math.min(listed.length + LOG_PAGE, all.length) - 1]?.record.seq ?? null,
+      older: isCut || listed.length === all.length ? null : all[Math.min(listed.length + LOG_PAGE, all.length) - 1]?.seq ?? null,
       cut: isCut && all.length > LOG_LIMIT,
     }
   }
@@ -224,7 +284,21 @@ export class Views {
     }
   }
 
-  private entry({ thread, record }: Message, directory: Directory): MessageEntry {
+  private external(): Extract<Message, { external: External }>[] {
+    return this.deps.store.externals().flatMap(external => external.message === undefined ? [] : [{ seq: external.message.receivedAt, external }])
+  }
+
+  private entry(message: Message, directory: Directory): MessageEntry {
+    if ('external' in message) {
+      const { id, name, message: arrived } = message.external
+      return {
+        id, time: message.seq,
+        author: { kind: 'external', keyId: id, name, via: arrived?.message.source.via ?? 'internet' },
+        text: arrived?.message.content[1]?.text ?? '', thread: null, copy: false,
+        deliveries: [directory.delivery(deliveryOf(message.external))], audience: null, reached: [], change: null,
+      }
+    }
+    const { thread, record } = message
     const { id, seq, text, copy } = record
     if (thread === null) {
       return {
@@ -289,6 +363,7 @@ export class Views {
     const waiting = requests.list()
     for (const { sender, target } of waiting.requests) for (const session of [sender, target]) name(session)
     for (const { target } of waiting.confirmations) name(target)
+    for (const { session } of store.externals()) name(session)
     if (also !== undefined && !named.has(also)) named.set(also, null)
     for (const { id } of agents) named.delete(id)
     await this.lookUp([...named.keys()], signal)
@@ -313,6 +388,22 @@ export class Views {
     if (missing.length === 0) return
     const records = await this.ctx.sessionQuery.filterSessions([{ kind: 'id', values: missing }], signal)
     for (const id of missing) this.headers.set(id, records.find(({ header }) => header.id === id)?.header ?? null)
+  }
+}
+
+/**
+ * @param key - a stored key.
+ * @param title - title of its Session now, when that is known.
+ * @returns the key as the page shows it.
+ */
+export function keyView(key: External, title?: string | null): KeyView {
+  const { id, name, session, reach, createdBy, createdAt, expiresAt, revokedAt, message } = key
+  const { state, requestId = null } = deliveryOf(key)
+  return {
+    id, name, session: { id: session.id, title: title ?? session.title }, reach, createdBy, createdAt, expiresAt,
+    state: message !== undefined ? 'used' : revokedAt !== undefined ? 'revoked' : isOpen(key) ? 'open' : 'expired',
+    endedAt: message?.receivedAt ?? revokedAt ?? (isOpen(key) ? null : expiresAt),
+    message: message === undefined ? null : { state, requestId, seq: message.seq ?? null },
   }
 }
 

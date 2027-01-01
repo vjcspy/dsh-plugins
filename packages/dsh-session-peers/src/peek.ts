@@ -10,7 +10,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 
 /** Who wrote a message. */
-export type PeekRole = 'human' | 'other_agent' | 'assistant'
+export type PeekRole = 'human' | 'other_agent' | 'external' | 'assistant'
 
 /** One message of the result. */
 export interface PeekMessage {
@@ -22,7 +22,9 @@ export interface PeekMessage {
 const MESSAGE_LIMIT = 2_000
 const TOTAL_LIMIT = 16_000
 
-const ROLE_OF_SOURCE: Readonly<Record<string, PeekRole>> = { 'user': 'human', 'agent-message': 'other_agent' }
+const ROLE_OF_SOURCE: Readonly<Record<string, PeekRole>> = {
+  'user': 'human', 'agent-message': 'other_agent', 'external-message': 'external',
+}
 
 /**
  * @param text - text to bound.
@@ -36,13 +38,21 @@ export function cut(text: string, limit: number): string {
 }
 
 /**
+ * @param text - words of one Session that the plugin carries to another one by itself.
+ * @returns the text without one-time keys: a key is meant for the tool it was made for.
+ */
+export function withoutKeys(text: string): string {
+  return text.replace(/dsh1_[\w-]+/gu, 'dsh1_…')
+}
+
+/**
  * @param content - blocks of one message.
- * @returns the text among them.
+ * @returns the text among them, see {@link withoutKeys}.
  */
 export function textOf(content: readonly { readonly type: string }[]): string {
-  return content
+  return withoutKeys(content
     .flatMap(block => block.type === 'text' && 'text' in block && typeof block.text === 'string' ? [block.text] : [])
-    .join('').trim()
+    .join('').trim())
 }
 
 /**

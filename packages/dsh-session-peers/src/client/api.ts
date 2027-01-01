@@ -4,6 +4,7 @@
  * @module dsh-session-peers/client/api
  */
 
+import { PAGE_ORIGIN_HEADER } from '../types.ts'
 import type { Answer, ErrorCode } from '../types.ts'
 
 /** A read that takes longer counts as failed, so that the next poll can start. */
@@ -20,9 +21,9 @@ export type Result<T> =
   | { readonly ok: true; readonly data: T }
   | { readonly ok: false; readonly failure: Failure; readonly data?: T | undefined }
 
-async function call<T>(url: string, init: RequestInit): Promise<Result<T>> {
+async function call<T>(url: string, { headers, ...init }: RequestInit & { readonly headers?: Readonly<Record<string, string>> }): Promise<Result<T>> {
   try {
-    const response = await fetch(url, { credentials: 'same-origin', ...init })
+    const response = await fetch(url, { credentials: 'same-origin', headers: { ...headers, [PAGE_ORIGIN_HEADER]: location.origin }, ...init })
     // An answer that is not JSON comes from the channel or a proxy, not from the plugin.
     const answer = await response.json().catch(() => undefined) as Answer<T> | undefined
     if (answer?.success === true) return { ok: true, data: answer.data }

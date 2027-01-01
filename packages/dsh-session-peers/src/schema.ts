@@ -9,6 +9,7 @@
 
 import type { Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import type { ExternalSetting } from './types.ts'
 
 /** Resolved plugin entry configuration. */
 export interface Config {
@@ -22,6 +23,8 @@ export interface Config {
   readonly threadRetentionDays: Volatile<number>
   /** Tells two agents that wrote the same file about each other. */
   readonly fileNotices: Volatile<boolean>
+  /** Which outside tools may use a one-time key: none, those on this machine, or also those on the internet. */
+  readonly externalMessages: Volatile<ExternalSetting>
 }
 
 /** The plugin entry schema; its defaults are the shipped policy. */
@@ -36,4 +39,6 @@ export const Config = z.object({
     .description('Days without activity after which a thread is removed.'),
   fileNotices: z.boolean().default(true).volatile()
     .description('Tell two agents when both changed the same file within two hours.'),
+  externalMessages: z.union([z.const('off'), z.const('this_machine'), z.const('internet')]).default('internet').volatile()
+    .description('Who may send one message into a Session with a one-time key: nobody, tools on this computer, or also tools on the internet.'),
 })

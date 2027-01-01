@@ -15,6 +15,7 @@ import type {} from '@deepseek-ai/dsh-session-title'
 import type {} from '@deepseek-ai/dsh-session-turn-outline'
 import { queuedInputs } from './delivery.ts'
 import type { Eligibility } from './eligibility.ts'
+import { withoutKeys } from './peek.ts'
 import type { PeerState, PeerStates } from './state.ts'
 import type { Writer } from './touches.ts'
 import type { Activity, AgentView, FileOperation } from './types.ts'
@@ -47,8 +48,8 @@ const KEYS = ['title', 'goal', 'turnOutline', 'sessionListMetadata', 'modelSelec
   readonly ['title', 'goal', 'turnOutline', 'sessionListMetadata', 'modelSelection']
 
 function field(text: string | null | undefined): string | null {
-  const line = text?.replace(/\s+/g, ' ').trim()
-  if (line === undefined || line.length === 0) return null
+  const line = withoutKeys(text ?? '').replace(/\s+/g, ' ').trim()
+  if (line.length === 0) return null
   return line.length > FIELD_LIMIT ? `${line.slice(0, FIELD_LIMIT - 1)}…` : line
 }
 

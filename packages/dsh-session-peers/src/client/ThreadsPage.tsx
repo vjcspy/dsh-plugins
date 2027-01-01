@@ -14,7 +14,9 @@ import { AgentView } from './AgentView.tsx'
 import { Avatar } from './Avatar.tsx'
 import { Conversation } from './Conversation.tsx'
 import { FilesView, matchingFiles } from './FilesView.tsx'
-import { FileIcon, LogIcon, ThreadsIcon } from './icons.tsx'
+import { FileIcon, KeyIcon, LogIcon, ThreadsIcon } from './icons.tsx'
+import { KeysView } from './KeyList.tsx'
+import type { KeyListDeps } from './KeyList.tsx'
 import type { LOCALE_NAMESPACE } from './locales.ts'
 import { MessagesView } from './MessagesView.tsx'
 import { useRequests } from './requests-store.ts'
@@ -34,7 +36,7 @@ const MAX_TITLE = 120
 const RANK = { running: 0, waiting_for_human: 1, idle: 2, stopped_by_human: 3, not_loaded: 4 } as const satisfies Record<Activity, number>
 
 /** What the page needs from the plugin. */
-export interface ThreadsPageDeps {
+export interface ThreadsPageDeps extends KeyListDeps {
   readonly store: ThreadsStore
   readonly requests: RequestsStore
   readonly links: SessionLinks
@@ -139,14 +141,16 @@ function AgentRows({ agents, current, onOpen }: {
   return agents.map(agent => <AgentRow key={agent.id} agent={agent} isCurrent={agent.id === current} onOpen={onOpen} />)
 }
 
-function NavButton({ view, place, icon, label, short = label, count = 0, tone, onOpen }: {
+function NavButton({ view, place, icon, label, short = label, count = 0, hint, tone, onOpen }: {
   readonly view: View
   readonly place: Place
   readonly icon: ReactNode
   readonly label: string
-  /** Label where the navigation is a row of five entries. */
+  /** Label where the navigation is a row of six entries. */
   readonly short?: string
   readonly count?: number
+  /** What the number counts, where the label does not say it. */
+  readonly hint?: string
   readonly tone?: 'new' | 'due'
   readonly onOpen: (view: View) => void
 }) {
@@ -156,17 +160,17 @@ function NavButton({ view, place, icon, label, short = label, count = 0, tone, o
       {icon}
       <span className="dsh-session-peers-nav-long">{label}</span>
       <span className="dsh-session-peers-nav-short">{short}</span>
-      {count === 0 ? null : <span className="dsh-session-peers-count" data-tone={tone}>{count}</span>}
+      {count === 0 ? null : <span className="dsh-session-peers-count" data-tone={tone} title={hint}>{count}</span>}
     </button>
   )
 }
 
-function Page({ store, requests, settings }: ThreadsPageDeps) {
+function Page({ store, requests, settings, keys, showMessage }: ThreadsPageDeps) {
   const { t, agents } = useUi()
   const board = useThreads(store, state => state.board)
   const failure = useThreads(store, state => state.failure)
   const place = useThreads(store, () => store.place(PAGE))
-  const waiting = useRequests(requests).requests.length
+  const { requests: { length: waiting }, keys: { waiting: waitingKeys } } = useRequests(requests)
   useEffect(() => store.watch(), [store])
   useEffect(() => requests.cover(), [requests])
 
@@ -203,6 +207,7 @@ function Page({ store, requests, settings }: ThreadsPageDeps) {
   }
 
   const views = {
+    keys: () => <KeysView deps={{ keys, showMessage }} place={place} onFilter={(filter) => { go({ keys: filter }) }} />,
     waiting: () => <WaitingView store={requests} />,
     files: () => <FilesView files={matchingFiles(t, board?.files, place.query)} failure={failure} query={place.query} onAsk={ask} onRetry={retry} />,
     agents: () => <div className="dsh-session-peers-people"><AgentRows agents={shownAgents} current={undefined} onOpen={openAgent} /></div>,
@@ -228,8 +233,9 @@ function Page({ store, requests, settings }: ThreadsPageDeps) {
         <nav className="dsh-session-peers-nav" aria-label={t('views')}>
           <NavButton {...nav} view="threads" icon={<ThreadsIcon />} label={t('threads')} count={board?.threads.filter(({ unread }) => unread > 0).length ?? 0} tone="new" />
           <NavButton {...nav} view="messages" icon={<LogIcon />} label={t('allMessages')} short={t('agentMessages')} />
+          <NavButton {...nav} view="keys" icon={<KeyIcon />} label={t('oneTimeKeys')} short={t('keysShort')} count={waitingKeys} hint={t('keysWaiting', { count: waitingKeys })} />
           <NavButton {...nav} view="waiting" icon={<IconClockOutlineRegular />} label={t('waitingForYou')} short={t('waitingShort')} count={waiting} tone="due" />
-          <NavButton {...nav} view="files" icon={<FileIcon />} label={t('sharedFiles')} count={board?.files.length ?? 0} />
+          <NavButton {...nav} view="files" icon={<FileIcon />} label={t('sharedFiles')} short={t('filesShort')} count={board?.files.length ?? 0} />
           <NavButton {...nav} view="agents" icon={<IconUsersOutlineRegular />} label={t('agents')} />
           <h2>{t('agents')}</h2>
           <AgentRows agents={shownAgents} current={currentAgent} onOpen={openAgent} />

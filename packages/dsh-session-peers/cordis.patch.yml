@@ -5,7 +5,7 @@
 # the browser half registers under `plugins.row.config`.
 #
 # `config` states the shipped defaults so `dsh --profile <p> --dump-config` shows
-# them. All five fields are volatile: a save applies without a reload.
+# them. All six fields are volatile: a save applies without a reload.
 - insert:
     - id: dsh-session-peers
       name: dsh-session-peers
@@ -15,3 +15,4 @@
         requestTtlMinutes: 1440
         threadRetentionDays: 30
         fileNotices: true
+        externalMessages: internet
