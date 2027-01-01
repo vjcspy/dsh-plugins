@@ -151,12 +151,24 @@ importers:
       '@deepseek-ai/dsh-client-ui-renderer':
         specifier: link:../../../deepseek-harness/packages/client/ui-renderer
         version: link:../../../deepseek-harness/packages/client/ui-renderer
+      '@deepseek-ai/dsh-client-ui-session':
+        specifier: link:../../../deepseek-harness/packages/client/ui-session
+        version: link:../../../deepseek-harness/packages/client/ui-session
       '@deepseek-ai/dsh-client-ui-settings':
         specifier: link:../../../deepseek-harness/packages/client/ui-settings
         version: link:../../../deepseek-harness/packages/client/ui-settings
+      '@deepseek-ai/dsh-client-ui-sidebar':
+        specifier: link:../../../deepseek-harness/packages/client/ui-sidebar
+        version: link:../../../deepseek-harness/packages/client/ui-sidebar
+      '@deepseek-ai/dsh-client-ui-sidebar-right':
+        specifier: link:../../../deepseek-harness/packages/client/ui-sidebar-right
+        version: link:../../../deepseek-harness/packages/client/ui-sidebar-right
       '@deepseek-ai/dsh-client-ui-slots':
         specifier: link:../../../deepseek-harness/packages/client/ui-slots
         version: link:../../../deepseek-harness/packages/client/ui-slots
+      '@deepseek-ai/dsh-client-ui-workspace':
+        specifier: link:../../../deepseek-harness/packages/client/ui-workspace
+        version: link:../../../deepseek-harness/packages/client/ui-workspace
       '@deepseek-ai/dsh-error':
         specifier: link:../../../deepseek-harness/packages/util/error
         version: link:../../../deepseek-harness/packages/util/error
