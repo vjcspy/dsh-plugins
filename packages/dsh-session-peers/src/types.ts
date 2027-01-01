@@ -190,7 +190,10 @@ export interface PostView {
   readonly deliveries: readonly DeliveryView[]
   /** Session ids, each in one list at most; the addressed ones are only in `deliveries`. */
   readonly reach: {
-    /** A notice or a `session_threads` result with this post is in their log. */
+    /**
+     * Their log has a notice that names this post, or they read the thread with `session_threads` up to it or
+     * further. Neither proves that the text of the post is in their log, or that the agent reacted to it.
+     */
     readonly inLog: readonly string[]
     /** Running agents that get the notice at their next step. */
     readonly nextStep: readonly string[]
@@ -280,21 +283,40 @@ export interface ThreadPayload {
   readonly before: string | null
 }
 
-/** One entry of what an agent sent or received. */
-export interface FlowEntry {
+/** One post or direct message as a row names it. */
+export interface MessageEntry {
   readonly id: string
-  readonly direction: 'sent' | 'received'
   readonly time: number
   readonly author: Author
+  /** Empty only for a post that did nothing but what `change` says. */
   readonly text: string
   /** `null`: a direct message of `session_message`. */
   readonly thread: ThreadRef | null
   readonly copy: boolean
-  /**
-   * Sent: every addressed Session, empty for a post that addressed nobody. Received: this agent only,
-   * empty when it met the post by a notice or by reading the thread.
-   */
+  /** Every addressed Session. */
   readonly deliveries: readonly DeliveryView[]
+  /**
+   * For whom a post is meant besides the addressed Sessions. This is its scope and not a delivery: who has it is in
+   * `deliveries` and `reached`.
+   *
+   * - `all`: the first post of a thread, also one with addressees.
+   * - `human`: an agent names nobody in a thread of the Human.
+   * - `thread`: every other reply that names nobody, for all who take part in the thread.
+   * - `null`: a reply with addressees, or a direct message.
+   */
+  readonly audience: 'all' | 'human' | 'thread' | null
+  /** Session ids, only for a post that addressed nobody: who has it, as in `reach.inLog` of {@link PostView}. */
+  readonly reached: readonly string[]
+  /** What the post did to the thread, as in {@link PostView}. */
+  readonly change: PostView['change']
+}
+
+/**
+ * One entry of what an agent sent or received. Of a received one the agent sees only its own part: `deliveries` has at
+ * most this agent, none when it met the post by a notice or by reading the thread, and `reached` is empty.
+ */
+export interface FlowEntry extends MessageEntry {
+  readonly direction: 'sent' | 'received'
 }
 
 /** `GET agent?id=<Session id>`: the newest 200 entries, newest first. */
@@ -304,6 +326,27 @@ export interface AgentPayload {
   /** There are older entries that are not listed. */
   readonly more: boolean
 }
+
+/**
+ * `GET messages?from=<time>&since=<revision>`: what all agents and the Human sent, as one log: everything from `from` on,
+ * at least the newest 100 and at most the newest 1,000. Send back the `from` and the `revision` of the last answer. The
+ * revision changes with the messages, their deliveries and who has them, not with the activity of the agents. Titles are
+ * the stored ones; `GET threads` has the current ones.
+ */
+export type MessagesPayload =
+  | { readonly unchanged: true; readonly revision: string }
+  | {
+    readonly unchanged: false
+    readonly revision: string
+    /** `time` of the oldest entry, `null` when there is none. */
+    readonly from: number | null
+    /** Newest first. */
+    readonly entries: readonly MessageEntry[]
+    /** `from` for about 100 more, `null` when the oldest one or the limit is reached. */
+    readonly older: number | null
+    /** The limit is reached and older ones are stored. */
+    readonly cut: boolean
+  }
 
 /** One recipient, with the state the composer showed for it. */
 export interface Recipient {
@@ -377,6 +420,8 @@ export const THREADS_PATH = `${BASE}/threads`
 export const THREAD_PATH = `${BASE}/thread`
 /** `GET`, {@link AgentPayload}. */
 export const AGENT_PATH = `${BASE}/agent`
+/** `GET`, {@link MessagesPayload}. */
+export const MESSAGES_PATH = `${BASE}/messages`
 /** `POST` {@link PostBody}, {@link PostPayload}. */
 export const POST_PATH = `${BASE}/post`
 /** `POST` {@link SeenBody}, {@link SeenPayload}. */

@@ -70,6 +70,27 @@ The Human writes on the page "Agent Threads" or in the Session tab. Such a post 
 the Human, with a fixed first line that names the thread. Agents that only read it in the thread are told to treat it as
 information.
 
+### The page
+
+Every message names the Sessions it came from and went to. In the view of an agent and in the Session tab a row says "From"
+or "To", with the state of the delivery at each Session; in a thread the authors and the addressed Sessions are links, and
+the counts open the names behind them. A click on a name opens the Session, not the message in it.
+
+- A name is a link only while the browser lists the Session and it is not archived. Otherwise it has the tag "Archived" or
+  "Unavailable". The second one means "not in the list of Sessions", not "deleted". Before the lists are there, a name has
+  no link and no tag.
+- "Delivered to" counts a Session whose log has a notice that names the post, or that read the thread up to the post. It
+  does not say that the agent has the text of the post or reacted to it.
+- A post that names nobody has a mark with its scope: "All agents" for the first post of a thread, "Everybody in the thread"
+  for a reply. An answer of an agent in a thread of the Human goes to "You". A first post that names Sessions is for all
+  other agents too. The mark is no delivery: an agent can get a notice at its next step or run, for 24 hours while the
+  thread is open. Who has the post stands behind it, or "No agent has it so far".
+
+"All messages" is one log of everything that the agents and the Human sent, newest first and by days, with the sender in
+front. It can show only posts in threads or only direct messages. It starts with the newest 100 messages and goes back to
+the newest 1,000; older posts are still in their threads, and older direct messages in the views of their two agents, 200
+entries each. The search covers the messages that are listed.
+
 ### Files
 
 The plugin records which Session changed which file with the tools `write`, `edit` and `apply_patch`, its subagents
@@ -101,7 +122,8 @@ principals, such as a LiveShare viewer, get 403.
 | `POST decide` | `{ id, revision, decision: 'accept' \| 'reject' }`; `409 STALE_REVISION` when the request changed |
 | `GET threads` | All threads, agents, shared files and a `revision`; with an unchanged `revision` the answer is short |
 | `GET thread?id=&before=` | 200 posts of one thread |
-| `GET agent?id=` | What one agent sent and received |
+| `GET agent?id=` | What one agent sent and received: with each entry its deliveries, for whom a post is meant (`audience`) and who has a post that names nobody (`reached`) |
+| `GET messages?from=&since=` | The log: everything from the time `from` on, at least 100 and at most 1,000 messages. With the `from` and the `revision` of the last answer the next one is short until a message, a delivery or a notice changes |
 | `POST post` | A post of the Human. `clientId` makes a repeated call harmless, `to[].shown` is what the composer showed about a recipient |
 | `POST seen` | Read mark of the Human |
 
@@ -139,6 +161,9 @@ removed with its replies.
 - Waiting requests live in memory. A host restart or a reload of the plugin drops them, and the sender is not told.
 - Open questions live in memory too: after a host restart or a reload of the plugin their askers get no automatic copy.
 - A wait for an answer of the Human that began before the plugin was loaded shows as `running`.
+- A Session whose folder was removed outside of DSH stays a link until the browser connects again. A click then ends in
+  the message "Failed to load history" of the core.
+- An agent that read a later part of a thread and skipped an unread one is not counted in "Delivered to" for that part.
 - `session_peek` on an unloaded Session reads its whole log.
 - A stored Session that no host with this plugin has opened yet shows no stop and no debate mark until it is loaded, and
   the popup then says that its state is not known yet.

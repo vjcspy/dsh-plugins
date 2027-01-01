@@ -14,10 +14,13 @@ import { AgentView } from './AgentView.tsx'
 import { Avatar } from './Avatar.tsx'
 import { Conversation } from './Conversation.tsx'
 import { FilesView, matchingFiles } from './FilesView.tsx'
-import { FileIcon, ThreadsIcon } from './icons.tsx'
+import { FileIcon, LogIcon, ThreadsIcon } from './icons.tsx'
 import type { LOCALE_NAMESPACE } from './locales.ts'
+import { MessagesView } from './MessagesView.tsx'
 import { useRequests } from './requests-store.ts'
 import type { RequestsStore } from './requests-store.ts'
+import type { SessionLinks } from './session-links.ts'
+import { useSessionState } from './SessionName.tsx'
 import { matchingThreads, ThreadList } from './ThreadList.tsx'
 import { newThread, PAGE, useKeptScroll, useThreads } from './threads-store.ts'
 import type { Place, ThreadsStore, View } from './threads-store.ts'
@@ -34,9 +37,9 @@ const RANK = { running: 0, waiting_for_human: 1, idle: 2, stopped_by_human: 3, n
 export interface ThreadsPageDeps {
   readonly store: ThreadsStore
   readonly requests: RequestsStore
+  readonly links: SessionLinks
   /** The form of the configuration page; the switch in the header writes through it. */
   readonly settings: ConfigForm<{ readonly messaging?: boolean }>
-  readonly openSession: (id: string) => void
 }
 
 /** Props the renderer binds for the page. */
@@ -109,21 +112,31 @@ function Header({ store, requests, settings, place }: Pick<ThreadsPageDeps, 'sto
   )
 }
 
+function AgentRow({ agent, isCurrent, onOpen }: {
+  readonly agent: Agent
+  readonly isCurrent: boolean
+  readonly onOpen: (id: string) => void
+}) {
+  const { t, now } = useUi()
+  const state = useSessionState(agent.id)
+  const text = state === 'archived' ? t('archived') : state === 'missing' ? t('unavailable') : activityText(t, agent, now)
+  return (
+    <button type="button" className="dsh-session-peers-agent" aria-current={isCurrent} onClick={() => { onOpen(agent.id) }}>
+      <Avatar who={asAuthor(agent)} activity={agent.activity} />
+      <span>
+        <b>{titleOf(t, agent)}</b>
+        <small title={text}>{text}</small>
+      </span>
+    </button>
+  )
+}
+
 function AgentRows({ agents, current, onOpen }: {
   readonly agents: readonly Agent[]
   readonly current: string | undefined
   readonly onOpen: (id: string) => void
 }) {
-  const { t, now } = useUi()
-  return agents.map(agent => (
-    <button key={agent.id} type="button" className="dsh-session-peers-agent" aria-current={agent.id === current} onClick={() => { onOpen(agent.id) }}>
-      <Avatar who={asAuthor(agent)} activity={agent.activity} />
-      <span>
-        <b>{titleOf(t, agent)}</b>
-        <small title={activityText(t, agent, now)}>{activityText(t, agent, now)}</small>
-      </span>
-    </button>
-  ))
+  return agents.map(agent => <AgentRow key={agent.id} agent={agent} isCurrent={agent.id === current} onOpen={onOpen} />)
 }
 
 function NavButton({ view, place, icon, label, short = label, count = 0, tone, onOpen }: {
@@ -131,7 +144,7 @@ function NavButton({ view, place, icon, label, short = label, count = 0, tone, o
   readonly place: Place
   readonly icon: ReactNode
   readonly label: string
-  /** Label where the navigation is a row of four entries. */
+  /** Label where the navigation is a row of five entries. */
   readonly short?: string
   readonly count?: number
   readonly tone?: 'new' | 'due'
@@ -148,7 +161,7 @@ function NavButton({ view, place, icon, label, short = label, count = 0, tone, o
   )
 }
 
-function Page({ store, requests, settings, openSession }: ThreadsPageDeps) {
+function Page({ store, requests, settings }: ThreadsPageDeps) {
   const { t, agents } = useUi()
   const board = useThreads(store, state => state.board)
   const failure = useThreads(store, state => state.failure)
@@ -203,7 +216,6 @@ function Page({ store, requests, settings, openSession }: ThreadsPageDeps) {
           flow={place.flow}
           onFlow={(flow) => { go({ flow }) }}
           onOpenThread={openThread}
-          openSession={openSession}
         />
       ),
   }
@@ -215,6 +227,7 @@ function Page({ store, requests, settings, openSession }: ThreadsPageDeps) {
       <div className="dsh-session-peers-columns" data-view={place.view} data-opened={place.view === 'threads' && place.opened}>
         <nav className="dsh-session-peers-nav" aria-label={t('views')}>
           <NavButton {...nav} view="threads" icon={<ThreadsIcon />} label={t('threads')} count={board?.threads.filter(({ unread }) => unread > 0).length ?? 0} tone="new" />
+          <NavButton {...nav} view="messages" icon={<LogIcon />} label={t('allMessages')} short={t('agentMessages')} />
           <NavButton {...nav} view="waiting" icon={<IconClockOutlineRegular />} label={t('waitingForYou')} short={t('waitingShort')} count={waiting} tone="due" />
           <NavButton {...nav} view="files" icon={<FileIcon />} label={t('sharedFiles')} count={board?.files.length ?? 0} />
           <NavButton {...nav} view="agents" icon={<IconUsersOutlineRegular />} label={t('agents')} />
@@ -241,7 +254,9 @@ function Page({ store, requests, settings, openSession }: ThreadsPageDeps) {
                 : <Conversation store={store} surface={PAGE} thread={place.thread} onBack={() => { go({ opened: false }) }} onSent={openThread} />}
             </>
           )
-          : <section key={place.view} className="dsh-session-peers-pane" {...pane}>{views[place.view]()}</section>}
+          : place.view === 'messages'
+            ? <MessagesView store={store} place={place} onKind={(kind) => { go({ kind }) }} onOpenThread={openThread} />
+            : <section key={place.view} className="dsh-session-peers-pane" {...pane}>{views[place.view]()}</section>}
       </div>
     </div>
   )
@@ -255,6 +270,6 @@ function Page({ store, requests, settings, openSession }: ThreadsPageDeps) {
 export function createThreadsPage(deps: ThreadsPageDeps) {
   return function ThreadsPage({ t }: ThreadsPageProps) {
     const agents = useThreads(deps.store, ({ board }) => board?.agents)
-    return <UiProvider t={t} agents={agents}><Page {...deps} /></UiProvider>
+    return <UiProvider t={t} agents={agents} links={deps.links}><Page {...deps} /></UiProvider>
   }
 }

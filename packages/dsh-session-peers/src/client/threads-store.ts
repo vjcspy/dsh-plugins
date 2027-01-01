@@ -7,9 +7,9 @@
 
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import type { RefObject, UIEvent } from 'react'
-import { AGENT_PATH, POST_PATH, SEEN_PATH, THREAD_PATH, THREADS_PATH } from '../types.ts'
+import { AGENT_PATH, MESSAGES_PATH, POST_PATH, SEEN_PATH, THREAD_PATH, THREADS_PATH } from '../types.ts'
 import type {
-  AgentPayload, FileRef, PostBody, PostPayload, SeenPayload, ThreadPayload, ThreadsPayload,
+  AgentPayload, FileRef, MessagesPayload, PostBody, PostPayload, SeenPayload, ThreadPayload, ThreadsPayload,
 } from '../types.ts'
 import { read, write } from './api.ts'
 import type { Failure } from './api.ts'
@@ -36,6 +36,15 @@ export const isNewThread = (thread: string): boolean => thread.startsWith(NEW)
 /** The full answer of `GET threads`. */
 export type Board = Extract<ThreadsPayload, { readonly unchanged: false }>
 
+/** The full answer of `GET messages`. */
+type Log = Extract<MessagesPayload, { readonly unchanged: false }>
+
+/** A row of the log and its distance from the top of the pane. */
+export interface RowPosition {
+  readonly id: string | undefined
+  readonly top: number
+}
+
 /** One thing that was read and is read again when the revision of the board changes. */
 export interface Loaded<T> {
   /** The last good answer; it stays when a later read fails. */
@@ -46,7 +55,7 @@ export interface Loaded<T> {
 }
 
 /** View of the full page. `agents` exists only where the navigation has no room for the agents. */
-export type View = 'threads' | 'waiting' | 'files' | 'agents' | 'agent'
+export type View = 'threads' | 'messages' | 'waiting' | 'files' | 'agents' | 'agent'
 
 /** Where the Human is on one surface. */
 export interface Place {
@@ -58,6 +67,8 @@ export interface Place {
   readonly opened: boolean
   readonly filter: 'open' | 'resolved' | 'all'
   readonly flow: 'all' | 'sent' | 'received'
+  /** Filter of the log. */
+  readonly kind: 'all' | 'threads' | 'direct'
   readonly query: string
 }
 
@@ -81,11 +92,13 @@ export interface ThreadsSnapshot {
   readonly failure: Failure | undefined
   readonly conversations: ReadonlyMap<string, Loaded<ThreadPayload>>
   readonly agents: ReadonlyMap<string, Loaded<AgentPayload>>
+  /** The log of all messages. */
+  readonly messages: Loaded<Log> | undefined
   readonly places: ReadonlyMap<string, Place>
   readonly drafts: ReadonlyMap<string, Draft>
 }
 
-const START: Place = { view: 'threads', agent: undefined, thread: undefined, opened: false, filter: 'open', flow: 'all', query: '' }
+const START: Place = { view: 'threads', agent: undefined, thread: undefined, opened: false, filter: 'open', flow: 'all', kind: 'all', query: '' }
 const EMPTY: Draft = { title: '', text: '', files: [], to: new Map(), sending: false, failure: undefined, attempt: undefined }
 
 /** `crypto.randomUUID` is missing on a page that is served by plain HTTP from another machine. */
@@ -115,9 +128,12 @@ interface Table<T> {
 export class ThreadsStore {
   /** Scroll positions by surface and list. They change on every frame, so they are not part of the snapshot. */
   readonly scroll = new Map<string, number>()
+  /** The same for the log, by filter and search: where its rows were. Empty at the top. */
+  readonly logRows = new Map<string, readonly RowPosition[]>()
 
   private snapshot: ThreadsSnapshot = {
-    board: undefined, failure: undefined, conversations: new Map(), agents: new Map(), places: new Map(), drafts: new Map(),
+    board: undefined, failure: undefined, conversations: new Map(), agents: new Map(), messages: undefined,
+    places: new Map(), drafts: new Map(),
   }
   private readonly conversations: Table<ThreadPayload> = {
     get: () => this.snapshot.conversations,
@@ -128,10 +144,12 @@ export class ThreadsStore {
     set: (agents) => { this.update({ agents }) },
   }
   private readonly listeners = new Set<() => void>()
-  /** Open conversations and agent views, each with the number of components that show it. */
+  /** Open conversations, agent views and the log, each with the number of components that show it. */
   private readonly open = new Map<string, { readonly reload: () => Promise<void>; shown: number }>()
   /** Newest read or write per key; the answer of an older read is dropped. */
   private readonly epochs = new Map<string, number>()
+  /** Oldest message of the log that is wanted, undefined: only the newest page. */
+  private logFrom: number | undefined
   private readonly seenUpTo = new Map<string, number>()
   private surfaces = 0
   private timer: ReturnType<typeof setInterval> | undefined
@@ -225,6 +243,23 @@ export class ThreadsStore {
   }
 
   /**
+   * Keep the log loaded and current, as far back as the Human has read it.
+   * @returns the disposer.
+   */
+  showMessages(): () => void {
+    return this.show(MESSAGES_PATH, () => this.loadMessages())
+  }
+
+  /** Put about 100 older messages at the end of the log. */
+  async loadOlderMessages(): Promise<void> {
+    const held = this.snapshot.messages
+    if (held?.data === undefined || held.data.older === null) return
+    this.logFrom = held.data.older
+    this.update({ messages: { ...held, revision: undefined } })
+    await this.loadMessages()
+  }
+
+  /**
    * @param surface - {@link PAGE} or a Session id.
    * @returns where the Human is there.
    */
@@ -233,12 +268,18 @@ export class ThreadsStore {
   }
 
   /**
-   * Move on one surface. A conversation that gets opened starts at its newest post.
+   * Move on one surface. A conversation that gets opened starts at its newest post, and the log at its newest page.
    * @param surface - {@link PAGE} or a Session id.
    * @param change - what is different from now on.
    */
   go(surface: string, change: Partial<Place>): void {
     if (change.opened === true) this.scroll.delete(`${surface} conversation`)
+    if (change.view === 'messages' && this.place(surface).view !== 'messages') {
+      this.logFrom = undefined
+      this.begin(MESSAGES_PATH)
+      this.update({ messages: undefined })
+      this.logRows.clear()
+    }
     this.update({ places: withEntry(this.snapshot.places, surface, { ...this.place(surface), ...change }) })
   }
 
@@ -332,6 +373,22 @@ export class ThreadsStore {
       ? { data: merge(held.data, result.data), failure: undefined, revision }
       // What is gone stays gone until something changes; any other failure is tried again with the next poll.
       : { ...held, failure: result.failure, revision: isGone(result.failure) ? revision : undefined }))
+  }
+
+  private async loadMessages(): Promise<void> {
+    const revision = this.snapshot.board?.revision
+    const held = this.snapshot.messages ?? { data: undefined, failure: undefined, revision: undefined }
+    if (held.revision !== undefined && held.revision === revision) return
+    const epoch = this.begin(MESSAGES_PATH)
+    const result = await read<MessagesPayload>(MESSAGES_PATH, { from: this.logFrom?.toString(), since: held.data?.revision })
+    if (this.epochs.get(MESSAGES_PATH) !== epoch) return
+    if (!result.ok) {
+      this.update({ messages: { ...held, failure: result.failure, revision: undefined } })
+      return
+    }
+    const data = result.data.unchanged ? held.data : result.data
+    this.logFrom = data?.from ?? undefined
+    this.update({ messages: { data, failure: undefined, revision } })
   }
 
   /** Show a stored post at once; the next poll brings everything else that it changed. */

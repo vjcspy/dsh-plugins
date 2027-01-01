@@ -13,16 +13,18 @@ import type { Briefs } from './brief.ts'
 import type { Eligibility } from './eligibility.ts'
 import type { PeerRequests } from './requests.ts'
 import { HUMAN } from './store.ts'
-import type { DeliveryRecord, Post, Store } from './store.ts'
+import type { DeliveryRecord, Direct, Post, Store } from './store.ts'
 import type { Thread, Threads } from './threads.ts'
 import type { Touches } from './touches.ts'
 import type {
-  AgentPayload, AgentView, Author, DeliveryView, FileRef, FlowEntry, PostView, SessionLabel, SharedFileView,
-  ThreadPayload, ThreadsPayload, ThreadView,
+  AgentPayload, AgentView, Author, DeliveryView, FileRef, FlowEntry, MessageEntry, MessagesPayload, PostView,
+  SessionLabel, SharedFileView, ThreadPayload, ThreadsPayload, ThreadView,
 } from './types.ts'
 
 const DAY = 86_400_000
 const PAGE_SIZE = 200
+const LOG_PAGE = 100
+const LOG_LIMIT = 1_000
 const EXCERPT = 300
 
 /** What the views read. */
@@ -34,6 +36,9 @@ export interface ViewDeps {
   readonly eligibility: Eligibility
   readonly requests: PeerRequests
 }
+
+/** A stored post with its thread, or a stored direct message. */
+type Message = { readonly thread: Thread; readonly record: Post } | { readonly thread: null; readonly record: Direct }
 
 /** The Sessions of one answer: current titles, and the directories that make paths short. */
 class Directory {
@@ -136,27 +141,52 @@ export class Views {
     const agent = directory.agents.get(id)
     if (agent === undefined) return undefined
     const { store, threads } = this.deps
-    const entries: FlowEntry[] = []
-    const add = (
-      entry: Pick<Post, 'id' | 'author' | 'text' | 'copy'> & { readonly seq: number },
-      thread: FlowEntry['thread'], deliveries: readonly DeliveryRecord[], known: boolean,
-    ): void => {
-      const sent = entry.author?.id === id
-      const own = sent ? deliveries : deliveries.filter(({ session }) => session.id === id)
-      if (!sent && !known && own.length === 0) return
-      entries.push({
-        id: entry.id, direction: sent ? 'sent' : 'received', time: entry.seq, author: directory.author(entry.author),
-        text: entry.text, thread, copy: entry.copy, deliveries: own.map(delivery => directory.delivery(delivery)),
-      })
-    }
     const marks = store.reads(id)
-    for (const thread of threads.all()) {
-      const ref = { id: thread.id, title: thread.title }
-      for (const post of thread.posts) add(post, ref, post.deliveries, post.noticed.includes(id) || (marks[thread.id] ?? 0) >= post.seq)
+    const messages: Message[] = [
+      ...threads.all().flatMap(thread => thread.posts
+        .filter(({ author, deliveries, noticed, seq }) => author?.id === id || noticed.includes(id)
+          || (marks[thread.id] ?? 0) >= seq || deliveries.some(({ session }) => session.id === id))
+        .map(record => ({ thread, record }))),
+      ...store.directs()
+        .filter(({ sender, delivery }) => sender.id === id || delivery.session.id === id)
+        .map(record => ({ thread: null, record })),
+    ]
+    messages.sort((a, b) => b.record.seq - a.record.seq)
+    const entries = messages.slice(0, PAGE_SIZE).map((message): FlowEntry => {
+      const entry = this.entry(message, directory)
+      if (entry.author.kind === 'agent' && entry.author.id === id) return { ...entry, direction: 'sent' }
+      return { ...entry, direction: 'received', deliveries: entry.deliveries.filter(({ session }) => session.id === id), reached: [] }
+    })
+    return { agent, entries, more: messages.length > PAGE_SIZE }
+  }
+
+  /**
+   * @param from - `seq` of the oldest message that is wanted; without it the newest page.
+   * @param since - revision that the reader has.
+   * @returns the newest messages of all agents and of the Human, with the titles that were stored with them.
+   */
+  messages(from: number | undefined, since: string | undefined): MessagesPayload {
+    const { store, threads } = this.deps
+    const revisionFor = (from: number | null | undefined): string => `${this.boot} ${store.messages} ${from}`
+    if (since === revisionFor(from)) return { unchanged: true, revision: since }
+    const all: Message[] = [
+      ...threads.all().flatMap(thread => thread.posts.map(record => ({ thread, record }))),
+      ...store.directs().map(record => ({ thread: null, record })),
+    ]
+    all.sort((a, b) => b.record.seq - a.record.seq)
+    const wanted = from === undefined ? 0 : all.filter(({ record }) => record.seq >= from).length
+    const listed = all.slice(0, Math.min(Math.max(wanted, LOG_PAGE), LOG_LIMIT))
+    const first = listed.at(-1)?.record.seq ?? null
+    const isCut = listed.length === LOG_LIMIT
+    const directory = new Directory([])
+    return {
+      unchanged: false,
+      revision: revisionFor(first),
+      from: first,
+      entries: listed.map(message => this.entry(message, directory)),
+      older: isCut || listed.length === all.length ? null : all[Math.min(listed.length + LOG_PAGE, all.length) - 1]?.record.seq ?? null,
+      cut: isCut && all.length > LOG_LIMIT,
     }
-    for (const direct of store.directs()) add({ ...direct, author: direct.sender }, null, [direct.delivery], false)
-    entries.sort((a, b) => b.time - a.time)
-    return { agent, entries: entries.slice(0, PAGE_SIZE), more: entries.length > PAGE_SIZE }
   }
 
   /**
@@ -194,8 +224,32 @@ export class Views {
     }
   }
 
+  private entry({ thread, record }: Message, directory: Directory): MessageEntry {
+    const { id, seq, text, copy } = record
+    if (thread === null) {
+      return {
+        id, time: seq, author: directory.author(record.sender), text, thread, copy, deliveries: [directory.delivery(record.delivery)],
+        audience: null, reached: [], change: null,
+      }
+    }
+    return {
+      id, time: seq, author: directory.author(record.author), text, thread: { id: thread.id, title: thread.title }, copy,
+      deliveries: record.deliveries.map(delivery => directory.delivery(delivery)),
+      audience: audienceOf(thread, record),
+      reached: record.deliveries.length === 0 ? this.inLog(record) : [],
+      change: changeOf(thread, record),
+    }
+  }
+
+  /** Sessions that have a post without being addressed, by a notice or by reading the thread. */
+  private inLog(post: Post): string[] {
+    const others = new Set([...post.noticed, ...this.deps.store.readersOf(post)])
+    for (const { session } of post.deliveries) others.delete(session.id)
+    if (post.author !== null) others.delete(post.author.id)
+    return [...others]
+  }
+
   private post(thread: Thread, post: Post, directory: Directory): PostView {
-    const before = thread.posts[thread.posts.indexOf(post) - 1]
     const addressed = new Set(post.deliveries.map(({ session }) => session.id))
     const audience = this.deps.threads.audience(thread, post).filter(({ id }) => !addressed.has(id))
     return {
@@ -206,11 +260,11 @@ export class Views {
       text: post.text,
       copy: post.copy,
       files: post.files.map(path => directory.file(path)),
-      change: post.resolve ? (before?.resolve === true ? null : 'resolved') : before?.resolve === true ? 'reopened' : null,
+      change: changeOf(thread, post),
       concerned: post.concerned.map(({ session, path, time }) => ({ session: directory.label(session), file: directory.file(path), time })),
       deliveries: post.deliveries.map(delivery => directory.delivery(delivery)),
       reach: {
-        inLog: [...new Set([...post.noticed, ...this.deps.store.readersOf(post)])].filter(id => !addressed.has(id) && id !== post.author?.id),
+        inLog: this.inLog(post),
         nextStep: audience.filter(({ status }) => status === 'running').map(({ id }) => id),
         nextRun: audience.filter(({ status }) => status !== 'running').map(({ id }) => id),
       },
@@ -260,6 +314,19 @@ export class Views {
     const records = await this.ctx.sessionQuery.filterSessions([{ kind: 'id', values: missing }], signal)
     for (const id of missing) this.headers.set(id, records.find(({ header }) => header.id === id)?.header ?? null)
   }
+}
+
+/** What a post did to the state of its thread. */
+function changeOf(thread: Thread, post: Post): PostView['change'] {
+  const wasResolved = thread.posts[thread.posts.indexOf(post) - 1]?.resolve === true
+  if (post.resolve === wasResolved) return null
+  return post.resolve ? 'resolved' : 'reopened'
+}
+
+function audienceOf(thread: Thread, { title, author, deliveries }: Post): MessageEntry['audience'] {
+  if (title !== undefined) return 'all'
+  if (deliveries.length > 0) return null
+  return thread.author === null && author !== null ? 'human' : 'thread'
 }
 
 function unseenBy(thread: Thread, marks: Readonly<Record<string, number>>): boolean {

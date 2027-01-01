@@ -1,6 +1,6 @@
 /**
- * What every view needs: the translator, the clock, the known agents, and the few texts and frames that
- * more than one view shows.
+ * What every view needs: the translator, the clock, the known agents, the links to Sessions, and the few
+ * texts and frames that more than one view shows.
  *
  * @module dsh-session-peers/client/ui
  */
@@ -14,6 +14,7 @@ import type { AgentView, Author, SessionLabel } from '../types.ts'
 import type { Failure } from './api.ts'
 import { isGone } from './threads-store.ts'
 import type { LOCALE_NAMESPACE, PeersLocaleKey } from './locales.ts'
+import { SessionLinks } from './session-links.ts'
 
 /** Translator of this plugin's namespace. */
 export type Translate = PropsLocale<typeof LOCALE_NAMESPACE>['t']
@@ -26,23 +27,27 @@ interface Ui {
   readonly now: number
   /** By Session id. An agent that is missing here cannot be addressed. */
   readonly agents: ReadonlyMap<string, AgentView>
+  readonly links: SessionLinks
   readonly labels: MarkdownLabels
 }
 
 const UiContext = createContext<Ui | undefined>(undefined)
 
 const NO_AGENTS: readonly AgentView[] = []
+const NO_LINKS = new SessionLinks()
 
 /**
  * Supply the context of one surface.
  * @param props.t - the translator the renderer bound.
  * @param props.agents - agents of the board, if it is known.
+ * @param props.links - opens Sessions; a surface without links does not need it.
  * @param props.children - the surface.
  * @returns the surface.
  */
-export function UiProvider({ t, agents = NO_AGENTS, children }: {
+export function UiProvider({ t, agents = NO_AGENTS, links = NO_LINKS, children }: {
   readonly t: Translate
   readonly agents?: readonly AgentView[] | undefined
+  readonly links?: SessionLinks
   readonly children: ReactNode
 }) {
   const [now, setNow] = useState(Date.now)
@@ -54,8 +59,9 @@ export function UiProvider({ t, agents = NO_AGENTS, children }: {
     t,
     now,
     agents: new Map(agents.map(agent => [agent.id, agent])),
+    links,
     labels: markdownLabels(t),
-  }), [t, now, agents])
+  }), [t, now, agents, links])
   return <UiContext value={value}>{children}</UiContext>
 }
 
@@ -64,6 +70,42 @@ export function useUi(): Ui {
   const ui = useContext(UiContext)
   if (ui === undefined) throw new Error('dsh-session-peers: a view was rendered outside UiProvider')
   return ui
+}
+
+/**
+ * Keep many rows from rendering with every board: it always brings new agents, and a message needs only their titles.
+ * @param props.children - rows that show no activity and no relative time.
+ * @returns the rows.
+ */
+export function TitlesOnly({ children }: { readonly children: ReactNode }) {
+  const ui = useUi()
+  const { t, links } = ui
+  const titles = JSON.stringify([...ui.agents.values()].map(({ id, title }) => [id, title]).sort())
+  return <UiContext value={useMemo(() => ui, [t, links, titles])}>{children}</UiContext>
+}
+
+/** A private-use character: no translated text has it. */
+const SLOT = '\uE000'
+
+/**
+ * Render a translated text with nodes at the place of one placeholder. The nodes never become a part of the
+ * text, so that no name can be read as a placeholder.
+ * @param props.id - key of the text.
+ * @param props.slot - name of the placeholder.
+ * @param props.params - the other placeholders; in every language they stand after the slot.
+ * @param props.children - what stands there.
+ * @returns the text around the nodes.
+ */
+export function Sentence({ id, slot, params, children }: {
+  readonly id: PeersLocaleKey
+  readonly slot: string
+  readonly params?: Readonly<Record<string, string>>
+  readonly children: ReactNode
+}) {
+  const { t } = useUi()
+  const text = t(id, { ...params, [slot]: SLOT })
+  const at = text.indexOf(SLOT)
+  return <>{text.slice(0, at)}{children}{text.slice(at + 1)}</>
 }
 
 const LABELS = new WeakMap<Translate, MarkdownLabels>()

@@ -10,12 +10,13 @@ import { Button, IconChevronLeftOutlineRegular } from '@deepseek-ai/dsh-client-u
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { FlowRow } from './AgentView.tsx'
 import { Conversation } from './Conversation.tsx'
 import { LeaveIcon } from './icons.tsx'
 import type { LOCALE_NAMESPACE, PeersLocaleKey } from './locales.ts'
+import { FlowRow } from './MessageRow.tsx'
 import { isConfirmation, useRequests } from './requests-store.ts'
 import type { Decision, RequestsStore } from './requests-store.ts'
+import type { SessionLinks } from './session-links.ts'
 import { matchingThreads, ThreadList } from './ThreadList.tsx'
 import { newThread, PAGE, useKeptScroll, useThreads } from './threads-store.ts'
 import type { Place, ThreadsStore } from './threads-store.ts'
@@ -26,6 +27,7 @@ import { DecisionCard } from './WaitingView.tsx'
 export interface ThreadsTabDeps {
   readonly store: ThreadsStore
   readonly requests: RequestsStore
+  readonly links: SessionLinks
   readonly openPage: () => void
 }
 
@@ -112,7 +114,7 @@ function Tab({ store, requests, openPage, session }: ThreadsTabDeps & { readonly
               : (
                 <section className="dsh-session-peers-direct">
                   <h2>{t('directMessages')}</h2>
-                  {direct.map(entry => <FlowRow key={`${entry.direction} ${entry.id}`} entry={entry} onOpenThread={openThread} />)}
+                  {direct.map(entry => <FlowRow key={`${entry.direction} ${entry.id}`} entry={entry} />)}
                 </section>
               )}
           </div>
@@ -129,12 +131,12 @@ function Tab({ store, requests, openPage, session }: ThreadsTabDeps & { readonly
  */
 export function createThreadsTab(deps: ThreadsTabDeps) {
   return function ThreadsTab({ t, sessionId, useTabInfo }: ThreadsTabProps) {
-    const { store, requests } = deps
+    const { store, requests, links } = deps
     const agents = useThreads(store, ({ board }) => board?.agents)
     // The body stays mounted while the sidebar is collapsed; then it must not poll.
     const { visible } = useTabInfo().tab
     useEffect(() => visible ? store.watch() : undefined, [store, visible])
     useEffect(() => visible ? requests.cover() : undefined, [requests, visible])
-    return <UiProvider t={t} agents={agents}><Tab {...deps} key={sessionId} session={sessionId} /></UiProvider>
+    return <UiProvider t={t} agents={agents} links={links}><Tab {...deps} key={sessionId} session={sessionId} /></UiProvider>
   }
 }

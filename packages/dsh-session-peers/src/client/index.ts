@@ -10,8 +10,9 @@
  */
 
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-// Type-only: the `ctx.locale`, `ctx.configForms`, `ctx.slots`, `ctx.layout`, `ctx.uiWorkspace` and
+// Type-only: the `ctx.sessions`, `ctx.workspaces`, `ctx.locale`, `ctx.configForms`, `ctx.slots`, `ctx.layout`, `ctx.uiWorkspace` and
 // `ctx.sidebarRightTabs` declarations, and the slots this half registers into.
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
@@ -27,6 +28,7 @@ import { en, LOCALE_NAMESPACE, zh } from './locales.ts'
 import type { PeersLocaleKey } from './locales.ts'
 import { RequestsStore } from './requests-store.ts'
 import { createRequestModal } from './RequestModal.tsx'
+import { SessionLinks } from './session-links.ts'
 import { createSidebarCounter } from './SidebarRow.tsx'
 import { installStyles } from './styles.ts'
 import { ThreadsStore } from './threads-store.ts'
@@ -81,16 +83,20 @@ export function apply(ctx: ClientContext): void {
     `${PLUGIN_ID}: configuration page`,
   )
 
+  const links = new SessionLinks()
+  ctx.inject(['sessions', 'workspaces', 'uiWorkspace'], (inner) => {
+    const { sessions, workspaces, uiWorkspace } = inner
+    inner.effect(
+      () => links.connect(sessions, workspaces, (id) => { uiWorkspace.openSession(id as SessionId) }),
+      `${PLUGIN_ID}: links to Sessions`,
+    )
+  })
+
   const store = new ThreadsStore()
   let openPage = (): void => {}
-  ctx.inject(['layout', 'uiWorkspace'], (inner) => {
-    const { layout, uiWorkspace } = inner
-    const page = createThreadsPage({
-      store,
-      requests,
-      settings: ctx.configForms.get(PLUGIN_ID),
-      openSession: (id) => { uiWorkspace.openSession(id as SessionId) },
-    })
+  ctx.inject(['layout'], (inner) => {
+    const { layout } = inner
+    const page = createThreadsPage({ store, requests, links, settings: ctx.configForms.get(PLUGIN_ID) })
     inner.effect(() => inner.slots.inject('main', () => {
       const dispose = inner.slots.register({ name: 'main', key: PANEL_ID, locale: LOCALE_NAMESPACE }, page)
       openPage = () => { layout.selectPanel(PANEL_ID) }
@@ -119,6 +125,6 @@ export function apply(ctx: ClientContext): void {
     }), `${PLUGIN_ID}: tab kind`)
     inner.effect(() => inner.slots.inject('sidebar.right.pane.tab', () => inner.slots.register({
       name: 'sidebar.right.pane.tab', key: PLUGIN_ID, locale: LOCALE_NAMESPACE,
-    }, createThreadsTab({ store, requests, openPage: () => { openPage() } }))), `${PLUGIN_ID}: tab`)
+    }, createThreadsTab({ store, requests, links, openPage: () => { openPage() } }))), `${PLUGIN_ID}: tab`)
   })
 }

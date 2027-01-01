@@ -16,10 +16,10 @@ import { HUMAN } from './store.ts'
 import type { Store } from './store.ts'
 import { LIMITS } from './threads.ts'
 import type { Threads } from './threads.ts'
-import { AGENT_PATH, DECIDE_PATH, POST_PATH, REQUESTS_PATH, SEEN_PATH, THREAD_PATH, THREADS_PATH } from './types.ts'
+import { AGENT_PATH, DECIDE_PATH, MESSAGES_PATH, POST_PATH, REQUESTS_PATH, SEEN_PATH, THREAD_PATH, THREADS_PATH } from './types.ts'
 import type {
-  AgentPayload, DecideBody, DecidePayload, ErrorCode, PostBody, PostPayload, Recipient, RequestsPayload, SeenBody, SeenPayload,
-  ThreadPayload, ThreadsPayload,
+  AgentPayload, DecideBody, DecidePayload, ErrorCode, MessagesPayload, PostBody, PostPayload, Recipient, RequestsPayload, SeenBody,
+  SeenPayload, ThreadPayload, ThreadsPayload,
 } from './types.ts'
 import type { Views } from './views.ts'
 
@@ -138,6 +138,13 @@ function idOf(query: URLSearchParams): string {
   return id
 }
 
+function fromOf(query: URLSearchParams): number | undefined {
+  const from = query.get('from')
+  if (from === null) return undefined
+  if (!Number.isSafeInteger(Number(from)) || Number(from) <= 0) throw new Refusal(400, 'INVALID_QUERY', 'from must be a positive integer')
+  return Number(from)
+}
+
 /**
  * Register every route as an effect of the plugin context.
  * @param ctx - Host context owning the `connection` service.
@@ -211,6 +218,7 @@ export function registerRoutes(ctx: Context, { version, requests, store, threads
     if (payload === undefined) throw new Refusal(404, 'AGENT_NOT_FOUND', `no Session "${idOf(query)}"`)
     return payload
   })
+  get(MESSAGES_PATH, async (query): Promise<MessagesPayload> => views.messages(fromOf(query), query.get('since') ?? undefined))
   post(POST_PATH, async (body, signal): Promise<PostPayload> => {
     let result
     try {

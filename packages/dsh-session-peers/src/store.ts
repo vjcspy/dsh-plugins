@@ -132,6 +132,8 @@ function afterRestart(delivery: DeliveryRecord): DeliveryRecord {
 export class Store {
   /** Raised by every change, for the revision of the page. */
   version = 0
+  /** Raised only by what the log of all messages shows, so not by written files and the read marks of the Human. */
+  messages = 0
   private readonly threads = new Map<string, Post[]>()
   private readonly byId = new Map<string, Post>()
   private lastSeq = 0
@@ -240,7 +242,7 @@ export class Store {
   addDirect(direct: Omit<Direct, 'id' | 'seq'>): (outcome: Outcome) => void {
     const seq = this.nextSeq()
     const id = `d-${seq}`
-    this.contain('direct message', this.domain.table('direct').put(id, { ...direct, id, seq }))
+    this.containDirect(this.domain.table('direct').put(id, { ...direct, id, seq }))
     return (outcome) => { this.setDirect(id, outcome) }
   }
 
@@ -250,7 +252,7 @@ export class Store {
    * @param outcome - its new state.
    */
   setDirect(id: string, outcome: Outcome): void {
-    this.contain('direct message', this.domain.table('direct').update(id, current => ({
+    this.containDirect(this.domain.table('direct').update(id, current => ({
       ...current, delivery: applyOutcome(current.delivery, outcome),
     })))
   }
@@ -285,6 +287,7 @@ export class Store {
     if (table.get(reader) === undefined) await table.put(reader, {})
     await table.update(reader, marks => ({ ...marks, [thread]: Math.max(marks[thread] ?? 0, seq) }))
     this.version++
+    if (reader !== HUMAN) this.messages++
   }
 
   /** @returns the written files of every Session, newest first. */
@@ -311,6 +314,10 @@ export class Store {
     write.then(() => { this.version++ }, (error: unknown) => { this.ctx.logger.warn(`dsh-session-peers: storing a ${what} failed`, error) })
   }
 
+  private containDirect(write: Promise<unknown>): void {
+    this.contain('direct message', write.then(() => { this.messages++ }))
+  }
+
   private async changePost(id: string, change: (post: Post) => Post): Promise<void> {
     const post = this.byId.get(id)
     if (post === undefined) return
@@ -331,6 +338,7 @@ export class Store {
     this.threads.set(post.thread, posts.sort((a, b) => a.seq - b.seq))
     this.byId.set(post.id, post)
     this.version++
+    this.messages++
   }
 
   private async recover(): Promise<void> {
@@ -372,5 +380,6 @@ export class Store {
       else if (kept.length < touches.length) await this.domain.table('touches').put(id, kept)
     }
     this.version++
+    this.messages++
   }
 }

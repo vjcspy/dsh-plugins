@@ -5,7 +5,7 @@
  * @module dsh-session-peers/client/Conversation
  */
 
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ComponentType, RefObject } from 'react'
 import {
   Button, IconChevronLeftOutlineRegular, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular, IconClockOutlineRegular, IconEyeOutlineRegular,
@@ -17,9 +17,10 @@ import { Avatar, Avatars } from './Avatar.tsx'
 import { Composer } from './Composer.tsx'
 import { WokeIcon } from './icons.tsx'
 import type { PeersLocaleKey } from './locales.ts'
+import { AuthorName, Count, SessionLink } from './SessionName.tsx'
 import { isNewThread, stateKey, useThreads } from './threads-store.ts'
 import type { ThreadsStore } from './threads-store.ts'
-import { baseName, clock, counted, duration, nameOf, Pending, PeerText, titleOf, useUi } from './ui.tsx'
+import { baseName, clock, counted, duration, nameOf, Pending, PeerText, Sentence, titleOf, useUi } from './ui.tsx'
 
 /** Distance to the end, in pixels, that still counts as being there. */
 const AT_END_PX = 24
@@ -53,46 +54,46 @@ function grouped(deliveries: readonly DeliveryView[]) {
 }
 
 /** What is known about who has the post. It never says that an agent read or understood it. */
-function Reach({ post: { deliveries, reach } }: { readonly post: PostView }) {
-  const { t, agents } = useUi()
-  const names = (ids: readonly string[]): string =>
-    ids.map(id => titleOf(t, agents.get(id) ?? { id, title: null })).join(', ')
-  const counts = [
-    { ids: reach.inLog, text: counted(t, reach.inLog.length, 'inLogOne', 'inLogMany'), Icon: IconEyeOutlineRegular },
-    { ids: reach.nextStep, text: counted(t, reach.nextStep.length, 'nextStepOne', 'nextStepMany'), Icon: IconClockOutlineRegular },
-    { ids: reach.nextRun, text: counted(t, reach.nextRun.length, 'nextRunOne', 'nextRunMany'), Icon: IconClockOutlineRegular },
-  ].filter(({ ids }) => ids.length > 0)
-  if (counts.length === 0 && deliveries.length === 0) return null
+function Reach({ post: { deliveries, reach: { inLog, nextStep, nextRun } } }: { readonly post: PostView }) {
+  const { t } = useUi()
+  if (deliveries.length + inLog.length + nextStep.length + nextRun.length === 0) return null
   return (
     <div className="dsh-session-peers-reach">
       {grouped(deliveries).map(([key, { delivery: { state, woke, problem }, sessions }]) => {
         const text = STATE_TEXT[state]
         const isWoken = woke && (state === 'queued' || state === 'in_log')
         const Icon = isWoken ? WokeIcon : text.Icon
-        const line = t(isWoken ? 'woke' : text.key, { names: sessions.map(session => titleOf(t, session)).join(', ') })
+        const line = (
+          <Sentence id={isWoken ? 'woke' : text.key} slot="names">
+            {sessions.map((session, at) => <Fragment key={session.id}>{at === 0 ? null : ', '}<SessionLink session={session} /></Fragment>)}
+          </Sentence>
+        )
         return (
           <span key={key} data-tone={text.tone}>
             <Icon size={13} />
-            {problem === null ? line : t('withReason', { text: line, reason: problem.message })}
+            <span>{problem === null ? line : <Sentence id="withReason" slot="text" params={{ reason: problem.message }}>{line}</Sentence>}</span>
           </span>
         )
       })}
-      {counts.map(({ ids, text, Icon }) => <span key={text} title={names(ids)}><Icon size={13} />{text}</span>)}
+      <Count ids={inLog} text={counted(t, inLog.length, 'inLogOne', 'inLogMany')} hint={t('deliveredHint')} note={t('haveIt')} Icon={IconEyeOutlineRegular} />
+      <Count ids={nextStep} text={counted(t, nextStep.length, 'nextStepOne', 'nextStepMany')} Icon={IconClockOutlineRegular} />
+      <Count ids={nextRun} text={counted(t, nextRun.length, 'nextRunOne', 'nextRunMany')} Icon={IconClockOutlineRegular} />
     </div>
   )
 }
 
 const Post = memo(function Post({ post }: { readonly post: PostView }) {
   const { t, now } = useUi()
-  const name = nameOf(t, post.author)
+  const { author } = post
+  const name = nameOf(t, author)
   return (
     <>
       {post.text === '' ? null : (
         <article className="dsh-session-peers-post">
-          <Avatar who={post.author} size={32} />
+          <Avatar who={author} size={32} />
           <div>
             <header>
-              <b>{name}</b>
+              <AuthorName who={author} />
               <time dateTime={new Date(post.time).toISOString()}>{clock(post.time, now)}</time>
             </header>
             {post.copy ? <p className="dsh-session-peers-copy">{t('copyNote')}</p> : null}
