@@ -1,0 +1,162 @@
+/**
+ * Facts about one Session that core does not publish: how its last turn ended, whether it takes part
+ * in a debate, and whether its agent waits for an answer of the Human.
+ *
+ * The first two are a Session projection, so they survive a restart and can be read for an unloaded
+ * Session from the state cache. The third is live only: it is unknown for a wait that began before
+ * the plugin was loaded.
+ *
+ * @module dsh-session-peers/state
+ */
+
+import { z } from 'zod'
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent, AgentPauseId } from '@deepseek-ai/dsh-agent'
+import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
+import type { Session, SessionHeader, TurnEndReason } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-data'
+import type { ProjectionDefinition, ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
+
+/** Key of the host-only projection. */
+const STATE_KEY = 'dshSessionPeers'
+
+/** Source kind that `dsh-debate-bridge` stamps on every prompt it sends to a debate Opponent. */
+const DEBATE_SOURCE_KIND = 'debate-opponent'
+
+/** Id prefix of the Sessions that `dsh-debate-bridge` creates. */
+const DEBATE_ID_PREFIX = 'dsh-debate-'
+
+const peerStateSchema = z.object({
+  /** `normal` also covers a turn that reached its output limit. */
+  lastTurnEnd: z.enum(['none', 'normal', 'user_stop', 'other']),
+  /** Number of the turn the Human stopped, so that a later Stop is a different fact. */
+  stoppedTurn: z.number().int().nullable(),
+  debate: z.boolean(),
+  /** Time of the newest turn or step boundary. */
+  lastActivity: z.number().nullable(),
+})
+
+/** State of the `dshSessionPeers` projection. */
+export type PeerState = z.infer<typeof peerStateSchema>
+
+/**
+ * @param reason - recorded end of a turn.
+ * @returns the class of this end.
+ */
+export function turnEndOf(reason: TurnEndReason): PeerState['lastTurnEnd'] {
+  switch (reason.kind) {
+    case 'completed':
+    case 'max-tokens':
+      return 'normal'
+    case 'aborted':
+      return reason.reason.kind === 'user' ? 'user_stop' : 'other'
+    default:
+      // `error`, `blocked`, `interrupted`, `forked` and kinds other plugins add.
+      return 'other'
+  }
+}
+
+const peerProjection = {
+  key: STATE_KEY,
+  stateVersion: 1,
+  stateSchema: peerStateSchema,
+  init: (): PeerState => ({ lastTurnEnd: 'none', stoppedTurn: null, debate: false, lastActivity: null }),
+  apply(state: PeerState, event): PeerState {
+    switch (event.type) {
+      case 'turn/start':
+        return { ...state, lastTurnEnd: 'none', stoppedTurn: null, lastActivity: event.time }
+      case 'step/start':
+        return { ...state, lastActivity: event.time }
+      case 'turn/end': {
+        const lastTurnEnd = turnEndOf(event.data.reason)
+        return {
+          ...state, lastTurnEnd, lastActivity: event.time,
+          stoppedTurn: lastTurnEnd === 'user_stop' ? event.data.turn : null,
+        }
+      }
+      case 'session/end-seed':
+        // A fork starts idle: the Human stopped its source, not this Session.
+        return event.data.inherited === true && state.lastTurnEnd !== 'none'
+          ? { ...state, lastTurnEnd: 'none', stoppedTurn: null }
+          : state
+      case 'user/message':
+        return !state.debate && (event.data.source.kind as string) === DEBATE_SOURCE_KIND ? { ...state, debate: true } : state
+      default:
+        return state
+    }
+  },
+} satisfies ProjectionDefinition<typeof STATE_KEY, PeerState>
+
+/** Reads the facts above for live and stored Sessions. */
+export class PeerStates {
+  private readonly pauses = new WeakMap<Agent, Set<AgentPauseId>>()
+  private readonly ctx: Context
+  private readonly handle: ProjectionHandle<PeerState>
+
+  private constructor(ctx: Context, handle: ProjectionHandle<PeerState>) {
+    this.ctx = ctx
+    this.handle = handle
+    ctx.on('agent/paused', ({ agent, id }) => {
+      const open = this.pauses.get(agent) ?? new Set()
+      this.pauses.set(agent, open.add(id))
+    })
+    ctx.on('agent/resumed', ({ agent, id }) => { this.pauses.get(agent)?.delete(id) })
+  }
+
+  /**
+   * Register the projection and the listeners on the plugin context.
+   * @param ctx - plugin context that owns both.
+   * @returns the ready reader.
+   */
+  static async install(ctx: Context): Promise<PeerStates> {
+    return new PeerStates(ctx, await ctx.sessionProjections.register(peerProjection))
+  }
+
+  /**
+   * @param session - a live Session.
+   * @returns its current facts.
+   */
+  of(session: Session): PeerState {
+    return this.handle.stateOf(session)
+  }
+
+  /**
+   * Read the facts and the sandbox override of an unloaded Session without opening its log.
+   * @param header - header of the stored Session.
+   * @returns each fact the state cache holds; an absent one is unknown. `sandboxMode` is `null` for a
+   * Session that follows the deployment default.
+   */
+  stored(header: SessionHeader): { readonly peer?: PeerState; readonly sandboxMode?: SandboxMode | null } {
+    const states = this.ctx.sessionData.getStatesFromCache(header, [STATE_KEY, 'sandboxMode'])?.states ?? {}
+    return {
+      ...Object.hasOwn(states, STATE_KEY) ? { peer: states[STATE_KEY] as PeerState } : {},
+      ...Object.hasOwn(states, 'sandboxMode') ? { sandboxMode: states['sandboxMode'] as SandboxMode | null } : {},
+    }
+  }
+
+  /**
+   * @param agent - a live agent.
+   * @returns whether it waits for an approval or an answer of the Human.
+   */
+  isWaiting(agent: Agent): boolean {
+    return (this.pauses.get(agent)?.size ?? 0) > 0
+  }
+
+  /**
+   * @param agent - a live agent.
+   * @returns the number of the turn the Human stopped, or `null` when the agent runs or was not stopped.
+   */
+  stoppedTurn(agent: Agent): number | null {
+    return agent.status === 'running' ? null : this.of(agent.session).stoppedTurn
+  }
+}
+
+/**
+ * Recognise a debate Session; `peer` adds the evidence from its messages when it is known.
+ * @param id - Session id.
+ * @param peer - projection state, when available.
+ * @returns whether the Session takes part in a debate.
+ */
+export function isDebate(id: string, peer: PeerState | undefined): boolean {
+  return id.startsWith(DEBATE_ID_PREFIX) || peer?.debate === true
+}

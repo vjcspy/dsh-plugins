@@ -1,0 +1,31 @@
+/**
+ * Plugin entry configuration schema.
+ *
+ * Every field is VOLATILE, because the settings service refuses a write to any other field; readers
+ * call `.get()` at the moment of use, so a save applies without a reload.
+ *
+ * @module dsh-session-peers/schema
+ */
+
+import type { Volatile } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+
+/** Resolved plugin entry configuration. */
+export interface Config {
+  /** Allows messages between Sessions. Off: no new message, and open requests stay undecided. */
+  readonly messaging: Volatile<boolean>
+  /** Adds the prompt section that tells a root agent about the three tools. */
+  readonly announce: Volatile<boolean>
+  /** Lifetime of a request that waits for the Human, in minutes. */
+  readonly requestTtlMinutes: Volatile<number>
+}
+
+/** The plugin entry schema; its defaults are the shipped policy. */
+export const Config = z.object({
+  messaging: z.boolean().default(true).volatile()
+    .description('Allow messages between the main agents of different Sessions.'),
+  announce: z.boolean().default(true).volatile()
+    .description('Tell every main agent in its system prompt that it can contact other Sessions.'),
+  requestTtlMinutes: z.natural().min(5).max(10_080).default(1440).volatile()
+    .description('Minutes after which a request that nobody decided expires.'),
+})
