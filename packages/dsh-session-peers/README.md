@@ -16,7 +16,8 @@ Only the main agent of a top-level Session gets them. Subagents, side conversati
 | `session_thread_post` | Starts a thread, or replies in one. `files` names the files it is about, `wake` the Sessions that must answer, `resolve` closes the thread. |
 | `session_threads` | Lists the open threads, or reads one from the first post the caller has not seen. |
 
-A system-prompt section tells every main agent that the tools exist and when to use them. Its text is constant.
+A system-prompt section tells every main agent that the tools exist and when to use them, and
+asks it to tell the Human what is missing or could work better. Its text is constant.
 
 An agent may read and message every Session of the host, across workspaces and model providers. There is no limit on the
 number of exchanges. Stop on a Session ends a loop: nothing wakes it again without the Human.
