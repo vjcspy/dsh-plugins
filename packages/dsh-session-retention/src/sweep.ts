@@ -1,816 +1,596 @@
 /**
- * The guarded two-stage retention sweep.
+ * The engine: preview, one run at a time, one chat after the other.
  *
- * No Session delete exists anywhere in the harness — the persistence service
- * exposes `create/open/flush/stat/list`, the controller has no delete RPC, and
- * `archive` touches no file — so this plugin owns the filesystem work. Deletion
- * is therefore TWO stages, and only the second is irreversible:
+ * A chat is deleted in this order: write a note, lock every member, see that no file changed, then ask
+ * the registry to take the chat out of the archive. The registry waits for the listener of
+ * `workspace/session-unarchiving` inside its write queue, so while that listener decides and deletes, no
+ * pin, restore or archive can be accepted. The listener always ends with a throw, so core writes nothing.
  *
- * 1. MOVE. A candidate's whole Session directory is `rename(2)`d into
- *    `$DSH_HOME/cache/session-trash/<projectKey>/<sessionId>/`. The rename is
- *    atomic on one filesystem, so the Session disappears from every list at once
- *    while staying restorable for the grace window. That directory lives under
- *    the config home's already-ignored `cache/`, so 394 MB of raw transcript can
- *    never be committed to the public home repository.
- * 2. PURGE. Directories older than `trashGraceDays` are removed. This is the
- *    only unlink path in the plugin.
- *
- * Age is the newest of the header's `createdAt` and the artifact file's `mtime`
- * — the two durable signals that exist. `lastPromptAt` is deliberately not used:
- * it advances only on a human prompt, so a resumed Session worked on by the
- * agent alone would look idle. `stat` is read from `location.path`, the
- * materialized per-Session artifact the seam documents; `revision` is an opaque
- * token by contract and is never parsed for a timestamp.
- *
- * Safety, in the order it is applied: a pinned Session is never a candidate, a
- * Session this process has an Agent or Session object for is never a candidate,
- * a `workspace/session-activity` answer of "active" is never a candidate, a
- * subagent child is a candidate only when its parent is one too, and every move
- * re-checks the file, re-confines the directory under the sessions root, and
- * claims single-writer ownership through `open(id, 'write')` before the rename.
- * The handle is closed in `finally` on every branch — a leaked write handle
- * wedges the id in-process behind a lock and leaks a kernel descriptor.
+ * An event carries only an id, and the Human's own archive and restore raise the same events. The plugin
+ * therefore makes its calls inside an `AsyncLocalStorage` context, which the queue of the registry keeps.
+ * The listeners run inside that queue: they must never wait for a change of the registry.
  *
  * @module dsh-session-retention/sweep
  */
 
-import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat } from 'node:fs/promises'
-import type { Stats } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
+import type { SessionDeletionReservation } from '@deepseek-ai/dsh-session-persistence'
+import type {} from '@deepseek-ai/dsh-session-projection'
+import type {} from '@deepseek-ai/dsh-session-title'
+import type {} from '@deepseek-ai/dsh-workspace'
+import { DAY, chatsOf, dueAction, presenceOf, readLog, signatureOf } from './chats.ts'
+import type { Chat, Member } from './chats.ts'
+import type { Records } from './marks.ts'
+import { leaveRegistry, messageOf, settle } from './settle.ts'
+import type { Settled, SettleDeps } from './settle.ts'
+import type { KeptReason, Preview, Progress, RunReport, Settings } from './types.ts'
 
-/** Milliseconds in one day, the unit every age in this module is expressed in. */
-const DAY_MS = 86_400_000
+/** How long a preview can be confirmed. */
+const PREVIEW_TTL = 10 * 60_000
+/** Pause after each deleted chat, so that the host stays quick. */
+const PAUSE = 100
+/** Titles in a preview. */
+const TITLES = 10
 
-/** How long a preview stays usable; a delete after this is refused, never silently re-scoped. */
-const PREVIEW_TTL_MS = 10 * 60_000
-
-/** Why a Session that looked like a candidate was left alone. */
-export const SKIP_REASONS = ['live', 'active', 'pinned', 'owned', 'agentChild', 'legacyError', 'exdev', 'error'] as const
-
-/** One reason a candidate was skipped. */
-export type SkipReason = typeof SKIP_REASONS[number]
-
-/** Per-reason counters for one run. */
-export type SkipCounts = Record<SkipReason, number>
-
-/** The policy the engine runs under; a snapshot of the live volatile config. */
-export interface RetentionPolicy {
-  /** Age threshold in days. */
-  readonly retentionDays: number
-  /** Whether an AUTOMATIC run only previews. It never gates an explicit delete. */
-  readonly dryRun: boolean
-  /** Hours a moved Session stays restorable (0 purges on the next tick). */
-  readonly trashGraceDays: number
-  /** Upper bound on moves in one run. */
-  readonly maxMovesPerRun: number
-}
-
-/** What one sweep, preview, or purge did. */
-export interface SweepReport {
-  /** ISO start of the run. */
-  readonly startedAt: string
-  /** ISO end of the run. */
-  readonly finishedAt: string
-  /** `preview` moved nothing (a dry run or a bare candidate scan); `sweep` moved Sessions. */
-  readonly mode: 'preview' | 'sweep'
-  /** Candidates in scope before the per-run bound. */
-  readonly reviewed: number
-  /** Directories moved into the trash by this run. */
-  readonly moved: number
-  /** Directories the trash purge reclaimed by this run. */
-  readonly purged: number
-  /** Bytes that left the sessions root. Not freed disk: the trash still holds them. */
-  readonly movedBytes: number
-  /** Bytes the purge actually reclaimed. */
-  readonly purgedBytes: number
-  /** Reviewed candidates this run could not move, so a later run can. */
-  readonly remaining: number
-  /** Why eligible-looking candidates were skipped. */
-  readonly skipped: SkipCounts
-  /** Non-fatal failures, one line each, safe to show an operator. */
-  readonly errors: readonly string[]
-}
-
-/** One frozen candidate scan, bound to the exact id set it showed. */
-export interface PreviewReport {
-  /** Single-use token the delete must present. */
-  readonly previewId: string
-  /** Candidate ids, oldest first. */
-  readonly ids: readonly string[]
-  /** Digest of `(retentionDays, sorted ids)`; the delete recomputes it and refuses a mismatch. */
-  readonly fingerprint: string
-  /** How many Sessions the preview covered. */
-  readonly reviewed: number
-  /** Total bytes those Sessions occupy today. */
-  readonly bytes: number
-  /** The window the preview was computed under. */
-  readonly retentionDays: number
-  /** ISO instant after which the token is refused. */
-  readonly expiresAt: string
-}
-
-/** Reclaimed-trash result. */
-export interface PurgeReport {
-  /** Directories removed. */
-  readonly purged: number
-  /** Bytes those directories held. */
-  readonly purgedBytes: number
-  /** Set when the purge refused to touch the trash root at all. */
-  readonly refused?: string
-}
-
-/** What the trash holds right now. */
-export interface TrashStats {
-  /** Restorable Session directories. */
-  readonly sessions: number
-  /** Bytes they hold. */
-  readonly bytes: number
-}
-
-/** Everything the engine reaches outside itself. */
-export interface SweepDeps {
-  /** Stored-Session observation. */
-  readonly listSnapshots: () => Promise<readonly SessionPersistenceSnapshot[]>
-  /** Claim single-writer ownership; rejects `SessionAlreadyOwnedError` when taken. */
-  readonly openWrite: (sessionId: SessionId) => Promise<{ close: () => Promise<void> }>
-  /** Registry-global pin set: an explicit keep-intent signal. */
-  readonly pinnedIds: () => readonly SessionId[]
-  /** Whether this process has an Agent or Session object for the id. */
-  readonly isLive: (sessionId: SessionId) => boolean
-  /** Whether `workspace/session-activity` reports running work for the id. */
-  readonly hasActivity: (sessionId: SessionId) => Promise<boolean>
-  /** Drop an id from the registry's archive set; tolerates an unknown id. */
-  readonly unarchive: (sessionId: SessionId) => Promise<void>
-  /** Debug sink. */
-  readonly log: (message: string) => void
-  /** `<home>/sessions`. */
-  readonly sessionsRoot: string
-  /** `<home>/cache/session-trash`. */
-  readonly trashRoot: string
-  /** Clock, injectable for a deterministic bound in verification. */
-  readonly now?: () => number
-}
-
-/** A preview token was presented after its TTL, or already used. */
-export class PreviewExpiredError extends Error {
-  /** Distinguishable without `instanceof`, which a duplicated install can defeat. */
-  readonly code = 'PREVIEW_EXPIRED'
-
-  /** @param message - operator-facing refusal. */
-  constructor(message = 'the preview expired or was already used') {
-    super(message)
-    this.name = 'PreviewExpiredError'
-  }
-}
-
-/** The candidate set changed between the preview and the delete. */
-export class PreviewStaleError extends Error {
-  /** Distinguishable without `instanceof`. */
-  readonly code = 'PREVIEW_STALE'
-
-  /** @param message - operator-facing refusal. */
-  constructor(message = 'the candidate set changed since the preview; preview again') {
-    super(message)
-    this.name = 'PreviewStaleError'
-  }
-}
-
-/** Another sweep, preview, or purge already owns the engine. */
+/** Another preview or run is active. */
 export class SweepBusyError extends Error {
-  /** Distinguishable without `instanceof`. */
-  readonly code = 'SWEEP_BUSY'
-
-  /** @param message - operator-facing refusal. */
-  constructor(message = 'another retention run is already in progress') {
-    super(message)
+  constructor() {
+    super('another clean-up is already running')
     this.name = 'SweepBusyError'
   }
 }
 
-/** Options for one sweep. */
-export interface SweepOptions {
-  /** `preview` reports candidates only; `sweep` moves them. */
-  readonly mode: 'preview' | 'sweep'
-  /** The review this delete is bound to; absent means an unbounded operator sweep. */
-  readonly previewId?: string
+/** The review is unknown, too old, already used, or was made with other settings. */
+export class PreviewExpiredError extends Error {
+  constructor() {
+    super('the preview expired, was already used, or the settings changed')
+    this.name = 'PreviewExpiredError'
+  }
 }
 
-/** One aged Session, with everything the move needs re-checked later. */
-interface Candidate {
+/** The answer "no" for one chat; not a failure. */
+class Kept extends Error {
+  readonly reason: KeptReason
+
+  constructor(reason: KeptReason) {
+    super(`the chat is kept: ${reason}`)
+    this.reason = reason
+  }
+}
+
+/** Thrown at the end of every deletion, so that the registry writes nothing. */
+class DeletionSignal extends Error {}
+
+interface ArchiveCall {
+  readonly kind: 'archive'
+  readonly chat: Chat
+  /** Part of a deletion: not recorded as an archiving. */
+  readonly quiet: boolean
+  /** Core has archived the chat in this call. */
+  written: boolean
+}
+
+interface DeleteCall {
+  readonly kind: 'delete'
+  readonly chat: Chat
+  /** The chat itself first. */
+  readonly locks: { readonly id: SessionId; readonly directory: string; readonly reservation: SessionDeletionReservation }[]
+  /** The listener has run. Otherwise the chat had left the archive before. */
+  asked: boolean
+  /** The answer was yes. */
+  started: boolean
+  failure?: unknown
+}
+
+/** A call of the registry made by the plugin itself. */
+type OwnCall = ArchiveCall | DeleteCall | { readonly kind: 'take-back'; readonly chat: Chat } | { readonly kind: 'settle' }
+
+interface OwnContext {
   readonly id: SessionId
-  readonly dir: string
-  readonly artifactPath: string
-  readonly projectKey: string
-  readonly createdAt: number
-  readonly ageBasis: number
-  readonly bytes: number
-  readonly legacy: boolean
-  readonly origin?: 'subagent'
-  readonly parentSession?: SessionId
+  readonly call: OwnCall
+  /** Work that a listener starts inherits the context; it must not count as the plugin's own call later. */
+  open: boolean
 }
 
-/** One scan: what is eligible now, and why the rest was not. */
-interface ScanResult {
-  readonly candidates: readonly Candidate[]
-  readonly skipped: SkipCounts
-  readonly errors: readonly string[]
+interface Found {
+  readonly chat: Chat
+  readonly action?: 'archive' | 'delete'
+  readonly kept?: KeptReason
 }
 
-/** A frozen preview awaiting its delete. */
-interface StoredPreview {
-  readonly ids: readonly SessionId[]
-  readonly fingerprint: string
+interface Scan {
+  readonly now: number
+  readonly found: ReadonlyMap<SessionId, Found>
+  readonly chats: number
+  readonly missing: number
+}
+
+interface Review {
+  readonly id: string
   readonly expiresAt: number
+  readonly settings: string
+  readonly first: boolean
+  readonly chats: ReadonlyMap<SessionId, { readonly action: 'archive' | 'delete'; readonly signature: string }>
 }
 
-/** One move attempt's outcome. */
-type MoveOutcome =
-  | { readonly kind: 'moved'; readonly bytes: number; readonly warning?: string }
-  | { readonly kind: 'skip'; readonly reason: SkipReason }
-  | { readonly kind: 'gone' }
-  | { readonly kind: 'failed'; readonly message: string }
-
-/** An empty counter set. */
-function emptySkip(): SkipCounts {
-  return { live: 0, active: 0, pinned: 0, owned: 0, agentChild: 0, legacyError: 0, exdev: 0, error: 0 }
-}
-
-/** Whether a rejection carries one errno code. */
-function isErrno(error: unknown, code: string): boolean {
-  return (error as NodeJS.ErrnoException | null)?.code === code
-}
-
-/** One line of an error, for a report field an operator reads. */
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-/** Whether a rejection is the persistence seam's "someone else writes this Session" signal. */
-function isAlreadyOwned(error: unknown): boolean {
-  // The seam sets `name` explicitly, so this survives a duplicated install where
-  // `instanceof` against the Host's class object would not.
-  return error instanceof Error && error.name === 'SessionAlreadyOwnedError'
-}
-
-/** Whether another local OS user could replace a child of this directory. */
-function isTrustedDirectory(stats: Stats): boolean {
-  if (!stats.isDirectory()) return false
-  // POSIX ownership and mode bits have no Windows equivalent.
-  if (process.platform === 'win32' || process.geteuid === undefined) return true
-  return stats.uid === process.geteuid() && (stats.mode & 0o022) === 0
-}
-
-/**
- * Check that no ancestor lets another local OS user replace the selected child.
- * A sticky writable ancestor is safe, because only the child's owner can then
- * rename over it; this admits the ordinary per-user directories under `/tmp`.
- * @param path - the directory whose ancestry must be protected.
- * @returns whether every ancestor is safe.
- */
-async function hasProtectedAncestors(path: string): Promise<boolean> {
-  if (process.platform === 'win32' || process.geteuid === undefined) return true
-  const currentUid = process.geteuid()
-  let child = path
-  let childStats = await lstat(child)
-  for (;;) {
-    const parent = dirname(child)
-    if (parent === child) return true
-    const stats = await lstat(parent)
-    if (!stats.isDirectory()) return false
-    const writableByOthers = (stats.mode & 0o022) !== 0
-    const sticky = (stats.mode & 0o1000) !== 0
-    if (writableByOthers && !sticky) return false
-    if (writableByOthers && childStats.uid !== currentUid) return false
-    child = parent
-    childStats = stats
-  }
-}
-
-/**
- * Total size of the plain files directly inside one directory.
- * @param dir - the directory to measure.
- * @param fallback - value used when the directory cannot be read.
- * @returns the summed file sizes.
- */
-async function directoryBytes(dir: string, fallback: number): Promise<number> {
-  let total = 0
-  try {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (!entry.isFile()) continue
-      try {
-        total += (await stat(join(dir, entry.name))).size
-      } catch {
-        // A file that vanished mid-measure contributes nothing; the byte count is
-        // reporting, never a safety input.
-      }
-    }
-  } catch {
-    return fallback
-  }
-  return total
-}
-
-/**
- * Digest the exact review a delete is bound to.
- * @param retentionDays - the window in force when the preview ran.
- * @param ids - the candidate ids, in any order.
- * @returns the fingerprint the delete recomputes.
- */
-function fingerprintOf(retentionDays: number, ids: readonly SessionId[]): string {
-  const sorted = ids.map(String).sort()
-  return createHash('sha256').update(`${String(retentionDays)}|${sorted.join(',')}`).digest('hex')
-}
-
-/** Older first, then by id, so a bounded batch is deterministic across runs and hosts. */
-function oldestFirst(left: Candidate, right: Candidate): number {
-  if (left.ageBasis !== right.ageBasis) return left.ageBasis - right.ageBasis
-  if (left.id === right.id) return 0
-  return left.id < right.id ? -1 : 1
-}
-
-/** The sweep engine: one instance per Host fiber. */
+/** Archives and deletes idle chats. */
 export class RetentionSweep {
-  private readonly previews = new Map<string, StoredPreview>()
-  private readonly deps: SweepDeps
-  private report: SweepReport | undefined
+  /** The last run since the start of the host. */
+  lastRun: RunReport | null = null
+  /** The current run. */
+  running: Progress | null = null
+
+  private readonly ctx: Context
+  private readonly records: Records
+  private readonly settings: () => Settings
+  private readonly own = new AsyncLocalStorage<OwnContext>()
+  /** Every Session that this process has deleted, with its directory. */
+  private readonly gone = new Map<SessionId, string>()
+  /** Why a note is still open. */
+  private readonly problems = new Map<SessionId, string>()
+  private review: Review | undefined
   private busy = false
-
-  /** @param deps - the seams the engine reaches outside itself. */
-  constructor(deps: SweepDeps) {
-    this.deps = deps
-  }
-
-  /** The last completed run, which the page renders. */
-  lastReport(): SweepReport | undefined {
-    return this.report
-  }
-
-  /** Whether a run currently owns the engine. */
-  get running(): boolean {
-    return this.busy
-  }
+  private current: SessionId | undefined
 
   /**
-   * Freeze the current candidate scan behind a single-use token.
-   * @param policy - the policy to review under.
-   * @returns the frozen review.
+   * @param ctx - plugin context. Its fiber waits for a running clean-up before it removes the listeners.
+   * @param records - durable records.
+   * @param settings - live settings.
    */
-  preview(policy: RetentionPolicy): Promise<PreviewReport> {
-    return this.exclusive(async () => {
-      const startedAt = this.now()
-      const scan = await this.scan(policy)
-      const ids = scan.candidates.map(candidate => candidate.id)
-      const fingerprint = fingerprintOf(policy.retentionDays, ids)
-      const previewId = randomUUID()
-      const expiresAt = startedAt + PREVIEW_TTL_MS
-      this.prunePreviews()
-      this.previews.set(previewId, { ids, fingerprint, expiresAt })
-      const bytes = scan.candidates.reduce((total, candidate) => total + candidate.bytes, 0)
-      this.report = {
-        startedAt: new Date(startedAt).toISOString(),
-        finishedAt: new Date(this.now()).toISOString(),
-        mode: 'preview',
-        reviewed: ids.length,
-        moved: 0,
-        purged: 0,
-        movedBytes: 0,
-        purgedBytes: 0,
-        remaining: ids.length,
-        skipped: scan.skipped,
-        errors: scan.errors,
+  constructor(ctx: Context, records: Records, settings: () => Settings) {
+    this.ctx = ctx
+    this.records = records
+    this.settings = settings
+
+    // First in the chain, so that no other listener can answer before the look at the pins.
+    ctx.on('workspace/session-activity', async ({ sessionId }, next) => {
+      const call = this.ownCall(sessionId)?.call
+      if (call?.kind === 'archive') {
+        if (this.isPinned(call.chat)) throw new Kept('pinned')
+        if (!this.hasSameMarks(call.chat)) throw new Kept('changed')
       }
-      return {
-        previewId,
-        ids: ids.map(String),
-        fingerprint,
-        reviewed: ids.length,
-        bytes,
-        retentionDays: policy.retentionDays,
-        expiresAt: new Date(expiresAt).toISOString(),
+      return await next()
+    }, { prepend: true })
+
+    ctx.on('workspace/session-archived', async ({ sessionId }) => {
+      const call = this.ownCall(sessionId)?.call
+      if (call?.kind === 'archive') {
+        call.written = true
+        if (call.quiet) return
       }
+      await records.setMark(sessionId, 'archived')
     })
-  }
 
-  /**
-   * Purge expired trash, then move the oldest-first batch of candidates.
-   * @param policy - the policy in force.
-   * @param options - `preview` reports only; `sweep` moves, bound to `previewId` when given.
-   * @returns what the run did.
-   */
-  sweep(policy: RetentionPolicy, options: SweepOptions): Promise<SweepReport> {
-    return this.exclusive(async () => {
-      const startedAt = this.now()
-      // The purge is not gated by `dryRun`: the move into trash was already the
-      // operator's approved destructive step, and the grace window is its own gate.
-      const purge = await this.purgeTrashUnlocked(policy)
-      const scan = await this.scan(policy)
-      const errors: string[] = [...scan.errors]
-      if (purge.refused !== undefined) errors.push(`trash purge refused: ${purge.refused}`)
-      const skipped: SkipCounts = { ...scan.skipped }
-      let reviewed = scan.candidates.length
-      let batch: readonly Candidate[] = scan.candidates
-      if (options.previewId !== undefined) {
-        const review = this.consumePreview(options.previewId, policy, scan.candidates)
-        reviewed = review.ids.length
-        const reviewedIds = new Set(review.ids.map(String))
-        batch = scan.candidates.filter(candidate => reviewedIds.has(String(candidate.id)))
+    ctx.on('workspace/session-unarchiving', async ({ sessionId }) => {
+      const context = this.ownCall(sessionId)
+      if (context === undefined) {
+        if (this.gone.has(sessionId)) throw new Error(`the chat ${sessionId} was deleted by the clean-up`)
+        await records.setMark(sessionId, 'restored')
+        return
       }
-      let moved = 0
-      let movedBytes = 0
-      if (options.mode === 'sweep') {
-        for (const candidate of batch.slice(0, this.bound(policy.maxMovesPerRun))) {
-          const outcome = await this.moveOne(candidate, policy)
-          switch (outcome.kind) {
-            case 'moved':
-              moved += 1
-              movedBytes += outcome.bytes
-              if (outcome.warning !== undefined) errors.push(`${String(candidate.id)}: ${outcome.warning}`)
-              break
-            case 'skip':
-              skipped[outcome.reason] += 1
-              break
-            case 'failed':
-              skipped.error += 1
-              errors.push(`${String(candidate.id)}: ${outcome.message}`)
-              break
-            case 'gone':
-              // The directory left on its own between the scan and the move; it is
-              // neither moved nor skipped for a reason worth counting.
-              break
-          }
+      const { call } = context
+      if (call.kind === 'delete') {
+        context.open = false
+        call.asked = true
+        try {
+          await this.decideAndDelete(call)
+        } catch (error) {
+          call.failure = error
         }
+        throw new DeletionSignal('the clean-up has finished with this chat')
       }
-      const finishedAt = this.now()
-      this.report = {
-        startedAt: new Date(startedAt).toISOString(),
-        finishedAt: new Date(finishedAt).toISOString(),
-        mode: options.mode,
-        reviewed,
-        moved,
-        purged: purge.purged,
-        movedBytes,
-        purgedBytes: purge.purgedBytes,
-        remaining: Math.max(0, reviewed - moved),
-        skipped,
-        errors,
+      // The Human has archived the chat himself in the meantime, so it stays there.
+      if (call.kind === 'take-back' && !this.hasSameMarks(call.chat)) throw new Kept('changed')
+    })
+  }
+
+  /** @returns the deletions that are not settled, without the one that is running. */
+  pending(): { chats: number; reason: string | null } {
+    const roots = [...this.records.notes().keys()].filter(id => id !== this.current)
+    return { chats: roots.length, reason: roots.map(id => this.problems.get(id)).find(reason => reason !== undefined) ?? null }
+  }
+
+  /**
+   * Read the store and freeze what a confirmation would do. Nothing is archived or deleted.
+   * @returns the review.
+   * @throws {SweepBusyError} while something else runs.
+   */
+  preview(): Promise<Preview> {
+    return this.exclusive(async (signal) => {
+      const first = this.records.confirmedAt === undefined
+      const settings = this.settings()
+      const { now, found, chats, missing } = await this.scan(settings, first, signal)
+      const entries = [...found.values()]
+      const archive = entries.filter(({ action }) => action === 'archive').map(({ chat }) => chat)
+      const remove = entries.filter(({ action }) => action === 'delete').map(({ chat }) => chat)
+      const keptIds = (reason: KeptReason): SessionId[] => entries.filter(({ kept }) => kept === reason).map(({ chat }) => chat.id)
+      const review: Review = {
+        id: randomUUID(),
+        expiresAt: Date.now() + PREVIEW_TTL,
+        settings: JSON.stringify(settings),
+        first,
+        chats: new Map(entries.flatMap(({ chat, action }) => action === undefined ? [] : [[chat.id, { action, signature: signatureOf(chat) }]])),
       }
-      this.deps.log(
-        `dsh-session-retention: ${options.mode} reviewed=${String(reviewed)} moved=${String(moved)} `
-        + `purged=${String(purge.purged)} remaining=${String(this.report.remaining)}`,
-      )
-      return this.report
+      this.review = review
+      return {
+        previewId: review.id,
+        expiresAt: review.expiresAt,
+        first,
+        chats,
+        archive: { chats: archive.length, ids: archive.map(({ id }) => id) },
+        delete: {
+          chats: remove.length,
+          sessions: remove.reduce((sum, { members }) => sum + members.length, 0),
+          bytes: remove.reduce((sum, { bytes }) => sum + bytes, 0),
+          ids: remove.map(({ id }) => id),
+          latest: remove.sort((a, b) => b.activeAt - a.activeAt).slice(0, TITLES).map(chat => ({
+            id: chat.id, title: this.titleOf(chat), idleDays: Math.floor((now - chat.activeAt) / DAY),
+          })),
+        },
+        kept: {
+          pinned: keptIds('pinned'), inUse: keptIds('inUse'), loaded: keptIds('loaded'), waiting: keptIds('waiting'), changed: [],
+        },
+        missing,
+      }
     })
   }
 
   /**
-   * Reclaim every trash directory past the grace window.
-   * @param policy - the policy in force.
-   * @returns what the purge reclaimed.
+   * Start the clean-up that a preview showed. The call returns at once.
+   * @param previewId - id of the preview; it works once.
+   * @throws {SweepBusyError} while something else runs; the preview stays usable.
+   * @throws {PreviewExpiredError} when the preview cannot be used any more.
    */
-  purgeTrash(policy: RetentionPolicy): Promise<PurgeReport> {
-    return this.exclusive(async () => await this.purgeTrashUnlocked(policy))
+  confirm(previewId: string): void {
+    if (this.busy) throw new SweepBusyError()
+    const { review } = this
+    if (review?.id !== previewId) throw new PreviewExpiredError()
+    this.review = undefined
+    if (review.expiresAt <= Date.now() || review.settings !== JSON.stringify(this.settings())) throw new PreviewExpiredError()
+    this.start(review)
   }
 
-  /**
-   * Measure what the trash currently holds.
-   * @returns restorable directories and their bytes.
-   */
-  async trashStats(): Promise<TrashStats> {
-    let sessions = 0
-    let bytes = 0
-    let root: string
-    try {
-      root = await realpath(this.deps.trashRoot)
-    } catch {
-      return { sessions: 0, bytes: 0 }
-    }
-    let projects
-    try {
-      projects = await readdir(root, { withFileTypes: true })
-    } catch {
-      return { sessions: 0, bytes: 0 }
-    }
-    for (const project of projects) {
-      if (!project.isDirectory()) continue
-      const projectDir = join(root, project.name)
-      let entries
-      try {
-        entries = await readdir(projectDir, { withFileTypes: true })
-      } catch {
-        continue
-      }
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue
-        const dir = join(projectDir, entry.name)
-        sessions += 1
-        bytes += await directoryBytes(dir, 0)
-      }
-    }
-    return { sessions, bytes }
+  /** Start a run of the policy, when it is allowed and nothing else runs. The call returns at once. */
+  runAutomatically(): void {
+    if (!this.busy && this.records.confirmedAt !== undefined && this.settings().autoSweep) this.start(undefined)
   }
 
-  /** Run one exclusive operation, refusing a concurrent one instead of queueing it. */
-  private async exclusive<T>(operation: () => Promise<T>): Promise<T> {
+  private start(review: Review | undefined): void {
+    this.exclusive(signal => this.run(review, signal)).catch((error: unknown) => {
+      this.ctx.logger.error(`dsh-session-retention: the run failed: ${messageOf(error)}`)
+    })
+  }
+
+  /** One preview or run at a time, as a task of the plugin: unloading waits for it. */
+  private async exclusive<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (this.busy) throw new SweepBusyError()
     this.busy = true
     try {
-      return await operation()
+      const { signal } = this.ctx.fiber
+      return await this.ctx.fiber.task(() => work(signal))
     } finally {
       this.busy = false
     }
   }
 
-  /** The clock. */
-  private now(): number {
-    return this.deps.now?.() ?? Date.now()
-  }
-
-  /** A positive integer bound, so a fractional or nonsensical config cannot wedge a run. */
-  private bound(value: number): number {
-    const normalized = Math.trunc(value)
-    return Number.isFinite(normalized) && normalized > 0 ? normalized : 1
-  }
-
-  /** Drop tokens past their TTL so an abandoned preview cannot be replayed later. */
-  private prunePreviews(): void {
-    const now = this.now()
-    for (const [id, preview] of this.previews) {
-      if (preview.expiresAt <= now) this.previews.delete(id)
+  private async run(review: Review | undefined, signal: AbortSignal): Promise<void> {
+    const settings = this.settings()
+    const progress: Progress = this.running = { kind: review === undefined ? 'automatic' : 'confirmed', total: null, done: 0 }
+    const report: RunReport = {
+      kind: progress.kind,
+      startedAt: Date.now(),
+      finishedAt: 0,
+      archived: 0,
+      deletedChats: 0,
+      deletedSessions: 0,
+      deletedBytes: 0,
+      kept: { pinned: 0, inUse: 0, loaded: 0, waiting: 0, changed: 0 },
+      missing: 0,
+      failed: 0,
+      reason: null,
+      interrupted: false,
+      error: null,
     }
-  }
-
-  /** Consume one token, refusing a missing, expired, or stale review. */
-  private consumePreview(
-    previewId: string,
-    policy: RetentionPolicy,
-    candidates: readonly Candidate[],
-  ): StoredPreview {
-    const stored = this.previews.get(previewId)
-    // Single use: consumed even on a refusal, so a second attempt cannot ride the
-    // same review after the candidate set moved underneath it.
-    this.previews.delete(previewId)
-    if (stored === undefined || stored.expiresAt <= this.now()) throw new PreviewExpiredError()
-    const fingerprint = fingerprintOf(policy.retentionDays, candidates.map(candidate => candidate.id))
-    if (fingerprint !== stored.fingerprint) throw new PreviewStaleError()
-    return stored
-  }
-
-  /** Enumerate what is eligible under one policy, in oldest-first order. */
-  private async scan(policy: RetentionPolicy): Promise<ScanResult> {
-    const skipped = emptySkip()
-    const errors: string[] = []
-    const now = this.now()
-    const threshold = this.bound(policy.retentionDays) * DAY_MS
-    const pinned = new Set(this.deps.pinnedIds().map(String))
-    let snapshots
+    // An automatic run follows the live settings: a change, also switching it off, ends it after the current chat.
+    const mayGoOn = (): boolean => !signal.aborted
+      && (review !== undefined || JSON.stringify(this.settings()) === JSON.stringify(settings))
     try {
-      snapshots = await this.deps.listSnapshots()
+      await this.settleOpenNotes()
+      const scan = await this.scan(settings, review?.first === true, signal)
+      report.missing = scan.missing
+      for (const { kept } of scan.found.values()) if (kept !== undefined) report.kept[kept] += 1
+      const due = this.dueChats(scan, review, report)
+      progress.total = due.length
+      for (const { chat, action } of due) {
+        if (!mayGoOn()) {
+          report.interrupted = true
+          break
+        }
+        await this.handle(chat, action, review?.first === true, report)
+        progress.done += 1
+        if (action === 'delete') await delay(PAUSE)
+      }
+      if (review !== undefined && !report.interrupted) await this.records.confirm()
     } catch (error) {
-      throw new Error(`the stored Session list could not be read: ${messageOf(error)}`)
+      if (signal.aborted) report.interrupted = true
+      else report.error = messageOf(error)
+    } finally {
+      report.finishedAt = Date.now()
+      this.lastRun = report
+      this.running = null
     }
-    const aged: Candidate[] = []
-    for (const snapshot of snapshots) {
-      const location = snapshot.location
-      // A snapshot without a materialized artifact has no directory to move and,
-      // for a pending Session, may never have existed on disk.
-      if (location === undefined) continue
-      const id = snapshot.header.id
-      let artifact: Stats
-      try {
-        artifact = await stat(location.path)
-      } catch (error) {
-        if (isErrno(error, 'ENOENT')) continue
-        skipped.error += 1
-        errors.push(`${String(id)}: ${messageOf(error)}`)
-        continue
-      }
-      const ageBasis = Math.max(snapshot.header.createdAt, artifact.mtimeMs)
-      if (now - ageBasis < threshold) continue
-      if (this.deps.isLive(id)) {
-        skipped.live += 1
-        continue
-      }
-      if (pinned.has(String(id))) {
-        skipped.pinned += 1
-        continue
-      }
-      const dir = dirname(location.path)
-      aged.push({
-        id,
-        dir,
-        artifactPath: location.path,
-        projectKey: basename(dirname(dir)),
-        createdAt: snapshot.header.createdAt,
-        ageBasis,
-        bytes: await directoryBytes(dir, snapshot.sizeBytes ?? 0),
-        legacy: snapshot.formatStatus === 'migration-required',
-        ...(snapshot.header.origin === 'subagent' ? { origin: 'subagent' as const } : {}),
-        ...(snapshot.header.parentSession === undefined ? {} : { parentSession: snapshot.header.parentSession }),
-      })
-    }
-    // One id-set pass, so a lineage moves together or not at all: a retained
-    // parent must never keep transcript references to a moved child.
-    const agedIds = new Set(aged.map(candidate => String(candidate.id)))
-    const candidates: Candidate[] = []
-    for (const candidate of aged) {
-      if (candidate.origin === 'subagent') {
-        const parent = candidate.parentSession
-        if (parent === undefined || !agedIds.has(String(parent))) {
-          skipped.agentChild += 1
-          continue
+  }
+
+  /** What this run works on: everything that is due, or only what the Human has reviewed and what is still the same. */
+  private dueChats(scan: Scan, review: Review | undefined, report: RunReport): { readonly chat: Chat; readonly action: 'archive' | 'delete' }[] {
+    const due: { readonly chat: Chat; readonly action: 'archive' | 'delete' }[] = []
+    if (review === undefined) {
+      for (const { chat, action } of scan.found.values()) if (action !== undefined) due.push({ chat, action })
+    } else {
+      for (const [id, { action, signature }] of review.chats) {
+        const found = scan.found.get(id)
+        if (found?.action !== undefined && signatureOf(found.chat) === signature) {
+          // Never more than what was reviewed: a chat of the archive group is only archived.
+          due.push({ chat: found.chat, action: action === 'delete' ? found.action : 'archive' })
+        } else if (found?.kept === undefined) {
+          report.kept.changed += 1
         }
       }
-      if (await this.deps.hasActivity(candidate.id)) {
-        skipped.active += 1
-        continue
-      }
-      candidates.push(candidate)
     }
-    candidates.sort(oldestFirst)
-    return { candidates, skipped, errors }
+    return due.sort((a, b) => a.action === b.action ? a.chat.activeAt - b.chat.activeAt : a.action === 'archive' ? -1 : 1)
   }
 
-  /** Move one candidate into the trash under the full guard set. */
-  private async moveOne(candidate: Candidate, policy: RetentionPolicy): Promise<MoveOutcome> {
-    const threshold = this.bound(policy.retentionDays) * DAY_MS
-    let canonicalRoot: string
+  private async scan(settings: Settings, first: boolean, signal: AbortSignal): Promise<Scan> {
+    const { ctx, records } = this
+    const stored: Omit<Member, 'mark'>[] = []
+    let missing = 0
+    for (const { header, location } of await ctx.sessionPersistence.list({ signal })) {
+      signal.throwIfAborted()
+      const log = location === undefined ? undefined : await readLog(location.path)
+      if (location !== undefined && log === undefined) missing += 1
+      stored.push({ id: header.id, header, ...log === undefined ? {} : { log } })
+    }
+    // No await from here to the chats: the archive and the records belong to the same moment.
+    const now = Date.now()
+    const archived = ctx.workspaceRegistry.archivedSessionIds
+    const written = records.fit(archived, new Set(stored.map(({ id }) => id)), now)
+    const chats = chatsOf(stored.map((session) => {
+      const mark = records.mark(session.id)
+      return mark === undefined ? session : { ...session, mark }
+    }), new Set(archived), now)
+    await written
+    const found = new Map<SessionId, Found>()
+    for (const chat of chats) {
+      const action = dueAction(chat, settings, now, first)
+      if (action === undefined) continue
+      if (this.isPinned(chat)) found.set(chat.id, { chat, kept: 'pinned' })
+      else if (await this.hasActivity(chat)) found.set(chat.id, { chat, kept: 'inUse' })
+      else if (action === 'waiting') found.set(chat.id, { chat, kept: 'waiting' })
+      else if (action === 'delete' && this.isLoaded(chat)) {
+        found.set(chat.id, { chat, kept: 'loaded', ...chat.archivedAt === undefined ? { action: 'archive' } : {} })
+      } else found.set(chat.id, { chat, action })
+    }
+    return { now, found, chats: chats.length, missing }
+  }
+
+  /** Work on one chat and count the result. Its failure does not end the run. */
+  private async handle(chat: Chat, action: 'archive' | 'delete', first: boolean, report: RunReport): Promise<void> {
     try {
-      canonicalRoot = await realpath(this.deps.sessionsRoot)
-    } catch (error) {
-      return { kind: 'failed', message: `the sessions root could not be resolved: ${messageOf(error)}` }
-    }
-    // Realpath confinement: the directory must be exactly
-    // `<sessionsRoot>/<projectKey>/<sessionId>`, never a symlink out of the root.
-    const expected = join(canonicalRoot, candidate.projectKey, String(candidate.id))
-    let actual: string
-    try {
-      actual = await realpath(candidate.dir)
-    } catch (error) {
-      if (isErrno(error, 'ENOENT')) return { kind: 'gone' }
-      return { kind: 'failed', message: `the Session directory could not be resolved: ${messageOf(error)}` }
-    }
-    if (actual !== expected) {
-      return { kind: 'failed', message: `refused a directory outside the sessions root: ${actual}` }
-    }
-    // Re-stat immediately before the move: a Session resumed since the scan is no
-    // longer a candidate, whatever the earlier snapshot said.
-    let artifact: Stats
-    try {
-      artifact = await stat(candidate.artifactPath)
-    } catch (error) {
-      if (isErrno(error, 'ENOENT')) return { kind: 'gone' }
-      return { kind: 'failed', message: `the artifact could not be re-read: ${messageOf(error)}` }
-    }
-    if (this.now() - Math.max(candidate.createdAt, artifact.mtimeMs) < threshold) {
-      return { kind: 'skip', reason: 'active' }
-    }
-    let handle: { close: () => Promise<void> }
-    try {
-      handle = await this.deps.openWrite(candidate.id)
-    } catch (error) {
-      if (isAlreadyOwned(error)) return { kind: 'skip', reason: 'owned' }
-      // A legacy generation is migrated BY this write open, so a failure here is
-      // the migration itself; it is reported apart from an ordinary error.
-      if (candidate.legacy) return { kind: 'skip', reason: 'legacyError' }
-      return { kind: 'failed', message: `the write-ownership probe failed: ${messageOf(error)}` }
-    }
-    try {
-      const trashDir = await this.ensureTrashDir(candidate.projectKey)
-      if (trashDir === undefined) {
-        return { kind: 'failed', message: `the trash root ${this.deps.trashRoot} is not a directory this user owns` }
+      if (action === 'archive') {
+        await this.archive(chat)
+        report.archived += 1
+      } else {
+        await this.delete(chat, first, report)
       }
+    } catch (error) {
+      if (error instanceof Kept) {
+        report.kept[error.reason] += 1
+        return
+      }
+      report.failed += 1
+      report.reason ??= messageOf(error)
+      this.ctx.logger.warn(`dsh-session-retention: ${action} of chat ${chat.id} failed: ${messageOf(error)}`)
+    }
+  }
+
+  private async archive(chat: Chat): Promise<void> {
+    if (this.isPinned(chat)) throw new Kept('pinned')
+    if (await this.hasActivity(chat)) throw new Kept('inUse')
+    if (!await this.isUnchanged(chat)) throw new Kept('changed')
+    if (!await this.callArchive(chat, false)) throw new Kept('changed')
+  }
+
+  /** @returns whether this call has archived the chat; `false` when it was in the archive already. */
+  private async callArchive(chat: Chat, quiet: boolean): Promise<boolean> {
+    const call: ArchiveCall = { kind: 'archive', chat, quiet, written: false }
+    try {
+      await this.as(chat.id, call, () => this.ctx.workspaceRegistry.archiveSession(chat.id))
+    } catch (error) {
+      throw error instanceof Error && error.name === 'WorkspaceActiveSessionError' ? new Kept('inUse') : error
+    }
+    return call.written
+  }
+
+  /** Delete one chat. The order of the steps is the safety of this plugin. */
+  private async delete(chat: Chat, first: boolean, report: RunReport): Promise<void> {
+    const call: DeleteCall = { kind: 'delete', chat, locks: [], asked: false, started: false }
+    let archivedHere = false
+    let failure: unknown
+    this.current = chat.id
+    try {
+      const note = chat.members.map(({ id, log }) => {
+        if (log === undefined) throw new Error(`the Session ${id} has no stored log`)
+        return { id, directory: log.directory }
+      })
+      // Members of an earlier deletion of this chat can still be open.
+      const open = (this.records.notes().get(chat.id) ?? []).filter(({ id }) => !chat.members.some(member => member.id === id))
+      await this.records.addNote(chat.id, [...note, ...open])
       try {
-        await rename(candidate.dir, join(trashDir, String(candidate.id)))
+        if (first && chat.archivedAt === undefined) {
+          if (this.isPinned(chat)) throw new Kept('pinned')
+          if (await this.hasActivity(chat)) throw new Kept('inUse')
+          archivedHere = await this.callArchive(chat, true)
+        }
+        for (const member of note) {
+          call.locks.push({ ...member, reservation: await this.ctx.sessionPersistence.reserveDeletion(member.id) })
+        }
+        if (!await this.isUnchanged(chat)) throw new Kept('changed')
+        await this.as(chat.id, call, () => this.ctx.workspaceRegistry.unarchiveSession(chat.id))
       } catch (error) {
-        if (isErrno(error, 'EXDEV')) return { kind: 'skip', reason: 'exdev' }
-        if (isErrno(error, 'ENOENT')) return { kind: 'gone' }
-        return { kind: 'failed', message: `the move failed: ${messageOf(error)}` }
+        // After the listener has run, its own answer counts, not the error of the call.
+        if (!call.asked) failure = error
+      } finally {
+        for (const { reservation } of call.locks) {
+          await reservation.release().catch((error: unknown) => {
+            this.ctx.logger.warn(`dsh-session-retention: giving back a lock of chat ${chat.id} failed: ${messageOf(error)}`)
+          })
+        }
       }
-      let warning: string | undefined
-      try {
-        // The archive set is the one piece of re-carried state with a public
-        // repair; every other store tolerates a stale id and has no detach API.
-        await this.deps.unarchive(candidate.id)
-      } catch (error) {
-        warning = `moved, but the archive set was not repaired: ${messageOf(error)}`
+      failure ??= call.asked ? call.failure : new Kept('changed')
+      const settled = await this.settle(chat.id)
+      const gone = chat.members.filter(({ id }) => settled.gone.includes(id))
+      report.deletedSessions += gone.length
+      report.deletedBytes += gone.reduce((sum, { log }) => sum + (log?.bytes ?? 0), 0)
+      if (gone.length === chat.members.length) {
+        report.deletedChats += 1
+        return
       }
-      return warning === undefined ? { kind: 'moved', bytes: candidate.bytes } : { kind: 'moved', bytes: candidate.bytes, warning }
+      if (archivedHere && !call.started) await this.takeBack(chat)
+      if (!(failure instanceof Kept) && !call.started && this.isLoaded(chat)) throw new Kept('loaded')
+      throw failure ?? new Error(settled.problem ?? `the chat ${chat.id} was not deleted completely`)
     } finally {
-      // Every branch, including a refusal: a leaked write handle wedges the id
-      // in-process behind a lock and leaks a kernel descriptor.
-      try {
-        await handle.close()
-      } catch (error) {
-        this.deps.log(`dsh-session-retention: closing the probe handle failed: ${messageOf(error)}`)
-      }
+      this.current = undefined
     }
-  }
-
-  /** Create (and trust-check) the per-project trash directory. */
-  private async ensureTrashDir(projectKey: string): Promise<string | undefined> {
-    if (!await this.ensureTrashRoot()) return undefined
-    const dir = join(this.deps.trashRoot, projectKey)
-    try {
-      await mkdir(dir, { recursive: true, mode: 0o700 })
-    } catch (error) {
-      this.deps.log(`dsh-session-retention: could not create ${dir}: ${messageOf(error)}`)
-      return undefined
-    }
-    return dir
   }
 
   /**
-   * Ensure the trash root exists and no other local user can replace its children.
-   * The move and the purge both refuse to run against a root that fails this, so a
-   * misconfigured `$DSH_HOME` cannot turn a cleanup into another user's write.
+   * The last look and the deletion, inside the write queue of the registry and under the locks of all
+   * members. The checks read memory only, and there is no I/O between them and the first `delete()`.
    */
-  private async ensureTrashRoot(): Promise<boolean> {
-    try {
-      await mkdir(this.deps.trashRoot, { recursive: true, mode: 0o700 })
-    } catch (error) {
-      this.deps.log(`dsh-session-retention: could not create the trash root: ${messageOf(error)}`)
-      return false
-    }
-    try {
-      const stats = await lstat(this.deps.trashRoot)
-      if (stats.isSymbolicLink() || !isTrustedDirectory(stats)) return false
-      return await hasProtectedAncestors(this.deps.trashRoot)
-    } catch (error) {
-      this.deps.log(`dsh-session-retention: could not inspect the trash root: ${messageOf(error)}`)
-      return false
+  private async decideAndDelete(call: DeleteCall): Promise<void> {
+    const { chat, locks } = call
+    if (await this.hasActivity(chat)) throw new Kept('inUse')
+    if (this.isPinned(chat)) throw new Kept('pinned')
+    if (this.isLoaded(chat)) throw new Kept('loaded')
+    if (!this.hasSameMarks(chat)) throw new Kept('changed')
+    call.started = true
+    for (const { id, directory, reservation } of locks.toReversed()) {
+      let failed = false
+      try {
+        await reservation.delete()
+      } catch (error) {
+        failed = true
+        call.failure = error
+      }
+      // An error can also come after the directory is gone.
+      if (!failed || await presenceOf(directory) === 'gone') this.announce(id, directory)
+      if (failed) return
     }
   }
 
-  /** The purge body, called with the engine already owned by this run. */
-  private async purgeTrashUnlocked(policy: RetentionPolicy): Promise<PurgeReport> {
-    if (!await this.ensureTrashRoot()) {
-      return { purged: 0, purgedBytes: 0, refused: `${this.deps.trashRoot} is not a directory this user owns` }
-    }
-    const graceMs = Math.max(0, Math.trunc(policy.trashGraceDays)) * DAY_MS
-    let root: string
+  /** From now on a restore of this Session is refused, and open browsers drop its row. */
+  private announce(id: SessionId, directory: string): void {
+    this.gone.set(id, directory)
     try {
-      root = await realpath(this.deps.trashRoot)
+      this.ctx.emit('api-session/removed', id)
     } catch (error) {
-      return { purged: 0, purgedBytes: 0, refused: messageOf(error) }
+      this.ctx.logger.warn(`dsh-session-retention: announcing the deletion of ${id} failed: ${messageOf(error)}`)
     }
-    let projects
+  }
+
+  /** Undo the archiving of a chat that is kept after all. */
+  private async takeBack(chat: Chat): Promise<void> {
     try {
-      projects = await readdir(root, { withFileTypes: true })
-    } catch {
-      return { purged: 0, purgedBytes: 0 }
+      await this.as(chat.id, { kind: 'take-back', chat }, () => this.ctx.workspaceRegistry.unarchiveSession(chat.id))
+    } catch (error) {
+      this.ctx.logger.warn(`dsh-session-retention: the kept chat ${chat.id} stays in the archive: ${messageOf(error)}`)
     }
-    const now = this.now()
-    let purged = 0
-    let purgedBytes = 0
-    for (const project of projects) {
-      if (!project.isDirectory()) continue
-      const projectDir = join(root, project.name)
-      let entries
-      try {
-        entries = await readdir(projectDir, { withFileTypes: true })
-      } catch {
-        continue
-      }
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue
-        const dir = join(projectDir, entry.name)
-        let info: Stats
-        try {
-          info = await stat(dir)
-        } catch {
-          continue
-        }
-        // `trashGraceDays: 0` means "the next tick", not "never".
-        if (graceMs > 0 && now - info.mtimeMs < graceMs) continue
-        let canonical: string
-        try {
-          canonical = await realpath(dir)
-        } catch {
-          continue
-        }
-        // Confinement again: only a direct grandchild of the trash root is removed.
-        if (dirname(dirname(canonical)) !== root) continue
-        const bytes = await directoryBytes(canonical, 0)
-        try {
-          await rm(canonical, { recursive: true, force: true })
-        } catch (error) {
-          this.deps.log(`dsh-session-retention: could not purge ${canonical}: ${messageOf(error)}`)
-          continue
-        }
-        purged += 1
-        purgedBytes += bytes
-      }
-      // Keep the trash's own scaffolding from accumulating: an empty project
-      // directory carries no restorable Session, and `$DSH_HOME` is a git tree.
-      try {
-        await rmdir(projectDir)
-      } catch {
-        // Still holds a restorable Session (ENOTEMPTY) or already gone.
+  }
+
+  private get settleDeps(): SettleDeps {
+    return {
+      ctx: this.ctx,
+      records: this.records,
+      unarchive: id => this.as(id, { kind: 'settle' }, () => this.ctx.workspaceRegistry.unarchiveSession(id)),
+    }
+  }
+
+  private async settle(root: SessionId): Promise<Settled> {
+    const settled = await settle(this.settleDeps, root, this.records.notes().get(root) ?? [])
+    if (settled.problem === undefined) this.problems.delete(root)
+    else this.problems.set(root, settled.problem)
+    return settled
+  }
+
+  /**
+   * Finish what earlier runs left open. The registry also keeps the headers of deleted Sessions until the
+   * next restart, so it still accepts their ids; those entries are removed again here.
+   */
+  private async settleOpenNotes(): Promise<void> {
+    for (const root of this.records.notes().keys()) await this.settle(root)
+    const registry = this.ctx.workspaceRegistry
+    for (const [id, directory] of this.gone) {
+      if (!registry.pinnedSessionIds.includes(id) && !registry.archivedSessionIds.includes(id) && registry.resolveBySession(id) === undefined) continue
+      if (await presenceOf(directory) !== 'gone') continue
+      for (const problem of await leaveRegistry(this.settleDeps, [id])) {
+        this.ctx.logger.warn(`dsh-session-retention: the registry still names the deleted Session ${id}: ${problem}`)
       }
     }
-    return { purged, purgedBytes }
+  }
+
+  /** Make a call of the registry as the plugin itself. */
+  private async as(id: SessionId, call: OwnCall, action: () => Promise<void>): Promise<void> {
+    const context: OwnContext = { id, call, open: true }
+    try {
+      await this.own.run(context, action)
+    } finally {
+      context.open = false
+    }
+  }
+
+  private ownCall(id: SessionId): OwnContext | undefined {
+    const context = this.own.getStore()
+    return context?.open === true && context.id === id ? context : undefined
+  }
+
+  private isPinned({ members }: Chat): boolean {
+    const pinned = this.ctx.workspaceRegistry.pinnedSessionIds
+    return members.some(({ id }) => pinned.includes(id))
+  }
+
+  private isLoaded({ members }: Chat): boolean {
+    return members.some(({ id }) => this.ctx.sessions.get(id) !== undefined || this.ctx.agents.get(id) !== undefined)
+  }
+
+  /** Whether nobody archived or restored a member since the scan. */
+  private hasSameMarks({ members }: Chat): boolean {
+    return members.every(({ id, mark }) => this.records.mark(id) === mark)
+  }
+
+  private async hasActivity({ members }: Chat): Promise<boolean> {
+    for (const { id } of members) {
+      const activity = await this.ctx.waterfall('workspace/session-activity', { sessionId: id }, () => Promise.resolve([]))
+      if (activity.length > 0) return true
+    }
+    return false
+  }
+
+  private async isUnchanged({ members }: Chat): Promise<boolean> {
+    for (const { log } of members) {
+      if (log === undefined || (await readLog(log.path))?.files !== log.files) return false
+    }
+    return true
+  }
+
+  private titleOf({ members }: Chat): string | null {
+    const header = members[0]?.header
+    if (header === undefined) return null
+    return this.ctx.sessionProjections.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true })?.values.title ?? null
   }
 }

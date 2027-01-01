@@ -247,6 +247,9 @@ importers:
       '@deepseek-ai/dsh-agent':
         specifier: link:../../../deepseek-harness/packages/core/agent
         version: link:../../../deepseek-harness/packages/core/agent
+      '@deepseek-ai/dsh-api-session-controller':
+        specifier: link:../../../deepseek-harness/packages/api/session-controller
+        version: link:../../../deepseek-harness/packages/api/session-controller
       '@deepseek-ai/dsh-client-connection':
         specifier: link:../../../deepseek-harness/packages/client/connection
         version: link:../../../deepseek-harness/packages/client/connection
@@ -268,15 +271,21 @@ importers:
       '@deepseek-ai/dsh-client-ui-slots':
         specifier: link:../../../deepseek-harness/packages/client/ui-slots
         version: link:../../../deepseek-harness/packages/client/ui-slots
-      '@deepseek-ai/dsh-home-paths':
-        specifier: link:../../../deepseek-harness/packages/util/home-paths
-        version: link:../../../deepseek-harness/packages/util/home-paths
       '@deepseek-ai/dsh-session':
         specifier: link:../../../deepseek-harness/packages/core/session
         version: link:../../../deepseek-harness/packages/core/session
       '@deepseek-ai/dsh-session-persistence':
         specifier: link:../../../deepseek-harness/packages/session/session-persistence
         version: link:../../../deepseek-harness/packages/session/session-persistence
+      '@deepseek-ai/dsh-session-projection':
+        specifier: link:../../../deepseek-harness/packages/session/session-projection
+        version: link:../../../deepseek-harness/packages/session/session-projection
+      '@deepseek-ai/dsh-session-title':
+        specifier: link:../../../deepseek-harness/packages/session/session-title
+        version: link:../../../deepseek-harness/packages/session/session-title
+      '@deepseek-ai/dsh-storage-domain':
+        specifier: link:../../../deepseek-harness/packages/storage/storage-domain
+        version: link:../../../deepseek-harness/packages/storage/storage-domain
       '@deepseek-ai/dsh-workspace':
         specifier: link:../../../deepseek-harness/packages/workspace/workspace
         version: link:../../../deepseek-harness/packages/workspace/workspace
@@ -298,6 +307,9 @@ importers:
       typescript:
         specifier: ^5.9.0
         version: 5.9.3
+      zod:
+        specifier: link:../../../deepseek-harness/packages/session/session-projection/node_modules/zod
+        version: link:../../../deepseek-harness/packages/session/session-projection/node_modules/zod
 
 packages:
 

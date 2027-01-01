@@ -15,7 +15,7 @@ dsh-plugins/
 ├── pnpm-workspace.yaml           # packages/*
 ├── README.md                     # this file
 └── packages/
-    ├── dsh-session-retention/    # first package: age-based chat Session retention
+    ├── dsh-session-retention/    # first package: archives idle chats, deletes them later
     ├── dsh-request-retry-fallback/  # host-only: delayed retry of declined model requests
     ├── dsh-session-autocompact/  # compaction at an absolute token limit, plus a restore message
     └── dsh-session-peers/        # main agents of different Sessions list, read and message each other, and talk in threads

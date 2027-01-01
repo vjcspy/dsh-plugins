@@ -1,110 +1,102 @@
 # dsh-session-retention
 
-Deletes chat Sessions that have had no activity for N days (default 30), from a page in the Plugins
-settings panel.
+Archives chats that are idle for more than 7 days and deletes them for good after more than 14. Pinned chats are
+never touched. A *chat* is a top-level Session with all its subagents and side conversations.
 
-DeepSeek Harness has **no Session delete**: the persistence service exposes
-`create`/`open`/`flush`/`stat`/`list`, the controller has no delete RPC, and the client's Session menu offers
-pin, rename, fork, id and archive. `archive` hides a row and blocks model steps but touches no file. This
-plugin therefore owns the filesystem work, and with it the safety perimeter.
+Nothing is archived or deleted, and the Session store is not even read, before you have confirmed the first
+clean-up on the plugin's Configure page. The confirmation is stored on this machine only.
 
 ## Policy
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `autoSweep` | `true` | run the policy on a timer while the Host is up |
-| `retentionDays` | `30` | a Session with no durable activity for this long becomes a candidate (1–3650) |
-| `sweepIntervalHours` | `24` | minimum gap between two automatic sweeps (1–168) |
-| `dryRun` | `true` | an automatic sweep only REPORTS; the page's Delete now always works |
-| `trashGraceDays` | `7` | how long a moved Session stays restorable (0 = purge on the next tick) |
-| `maxMovesPerRun` | `500` | upper bound on moves per run, oldest first (1–5000) |
+| `autoSweep` | `true` | run the policy on its own, after the first confirmation |
+| `archiveAfterDays` | `7` | archive after more than this many days without activity (1 to 3650) |
+| `deleteAfterDays` | `14` | delete after more than this many days without activity (2 to 3650) |
 
-All six fields are **volatile**, so the page writes them through the settings service and the running tick
-picks a save up without a restart. They are stated again in `cordis.patch.yml` so `--dump-config` shows the
-policy a profile actually runs.
+All three apply without a restart. If `deleteAfterDays` is not larger than `archiveAfterDays`, one day more than
+`archiveAfterDays` is used.
 
-Age is `max(header.createdAt, mtime of the materialized artifact at location.path)` — the two durable signals
-that exist. `lastPromptAt` is deliberately not used: it advances only on a human prompt, so a Session the
-agent kept working on would look idle. `revision` is an opaque token by contract and is never parsed for a
-timestamp.
+- **Activity** is the last change of a log, or its creation, over the chat and everything under it. Taking a chat
+  out of the archive counts too. Reading a chat does not.
+- **Before an automatic deletion** a chat also has to be in the archive for the days between both numbers. These
+  days count from what the plugin has seen. They start again when its records do not fit to the archive of DSH, and
+  for the last archived chat at every start.
+- **The first clean-up**, which you confirm, does not wait for these days. It works only on the chats of the preview,
+  and skips each one that has changed since.
+- **Runs:** three minutes after a start, then every six hours.
 
-## Deletion is two stages; only the second is irreversible
+## What is kept
 
-1. **Move.** The whole Session directory is `rename(2)`d into
-   `$DSH_HOME/cache/session-trash/<projectKey>/<sessionId>/`. The rename is atomic on one filesystem, so the
-   Session leaves every list at once while staying restorable for the grace window. That path sits under the
-   config home's already-ignored `cache/`, so raw transcripts can never be committed to the public home
-   repository.
-2. **Purge.** Directories older than `trashGraceDays` are removed. This is the only unlink path in the
-   plugin, and the purge is not gated by `dryRun`: the move into trash was already the operator's approved
-   step, and the grace window is its own gate.
+- A pinned chat, also when only one of its subagents is pinned. This is the pin of the DSH Session list. The
+  "pin" of `dsh-session-workspaces` only records a move by hand and protects nothing.
+- A chat in use: a running turn, job or subagent, or an active schedule.
+- A loaded chat is archived on time, but deleted only after the next restart of DSH, because nothing unloads a chat.
 
-**Restore** is the documented reverse rename, inside the grace window, with both directories on the same
-filesystem:
+**Not protected:** chats archived by hand, unfinished goals and Timeline plans, paused schedules, unclosed debates.
 
-```sh
-mv "$DSH_HOME/cache/session-trash/<projectKey>/<sessionId>" "$DSH_HOME/sessions/<projectKey>/<sessionId>"
-```
+To keep a chat, pin it. If it is in the archive, restore it first: show the archived chats in the Session list and
+take it out. That works until it is deleted. There is no undo after that.
 
-There is no Restore button in 0.1.0.
+## Restore a deleted chat from a backup
 
-## Safety model
+This needs a copy of `sessions/` in `$DSH_HOME`, for example a `tar`, made while the host was stopped.
 
-Applied in this order; anything that trips a guard is skipped **with a counted reason** in the run report:
+1. Stop the host.
+2. Copy back the directory of the chat, `sessions/<project>/<session id>`, and the directories of its subagents to the
+   same place.
+3. Start the host and **pin the chat**. Its files keep their old times, so without a pin the next run archives it, and
+   it is deleted again seven days later.
 
-1. A snapshot without a materialized `location` is never a candidate — there is no directory to move.
-2. A Session this process holds an Agent or Session object for is `live`; a pinned Session is `pinned`; a
-   Session whose `workspace/session-activity` answer is non-empty is `active`.
-3. A subagent child moves only when its `header.parentSession` is itself in the candidate set, so a retained
-   parent never keeps references to a moved child (`agentChild` otherwise).
-4. Every move re-stats the artifact (a Session resumed since the scan becomes `active`), re-confines the
-   directory to exactly `<sessionsRoot>/<projectKey>/<sessionId>`, and claims single-writer ownership with
-   `open(id, 'write')` before the rename (`owned` when another holder has it, `exdev` for a cross-device
-   rename, `legacyError` when the migration a legacy generation needs fails).
-5. The write handle is closed in `finally` on every branch — a leaked handle wedges the id in-process behind
-   a lock and leaks a kernel descriptor.
-6. Trash directories are created `0700` and checked: the root and its ancestors must be owned by the current
-   user and not writable by group or others (a sticky writable ancestor is admitted). A root that fails the
-   check refuses both the move and the purge.
+The open chat shows its title. The Session list shows it again only after you have continued the chat.
 
-The page binds a delete to the review it showed: `Preview cleanup` freezes a scan into a single-use
-`previewId` plus a fingerprint over `(retentionDays, sorted ids)` with a 10-minute TTL; `Delete now` presents
-that id, and the Host answers `409 PREVIEW_STALE` when the recomputed set differs, `400 PREVIEW_EXPIRED` when
-the token is gone or used. So `moved` is always a subset of `reviewed`, and an unchanged config can never
-silently widen what is deleted.
+## What stays on the disk
 
-Bytes are reported per stage, never conflated: `movedBytes` left the sessions root but still occupies the
-trash; `purgedBytes` is what the purge actually reclaimed.
+- Files in `attachments/` and the image cache. They are shared between chats, and DSH never frees them.
+- A schedule that was switched on for a chat in the moment of its deletion. Its next run fails visibly.
 
-## Known limitations
+Rows about a deleted chat in `session_projcache` and `dsh_session_workspaces` are removed. If that fails, the page
+shows "Clean-up pending" and the next run tries again.
 
-- **Re-carried state is inert, not repaired.** `workspace.json` `tables.workspaces[*].sessionIds`,
-  `session_projcache` rows and `dsh-session-workspaces` labels keep the id of a deleted Session: no service
-  exposes detach or prune, and hand-editing those stores races the registry's in-memory state. The archive
-  set IS repaired, through the public `unarchiveSession`. Labels are inert because the sidebar renders from
-  the Session list, so a label with no Session draws no row.
-- **Cross-instance and cross-tab safety is not enforceable from the filesystem.** Another Host instance may
-  hold a Session between the ownership probe and the rename, and a browser tab in another instance keeps its
-  in-memory copy until its next persistence read.
-- **The grace window lives under `cache/`.** A tool that clears `$DSH_HOME/cache` drops restorable trash
-  early; the page's trash size makes that visible.
-- **`EXDEV` is a skip, never an abort.** A `sessions/` directory that is a symlink or a mount boundary makes
-  every move report `exdev`; the run continues and deletes nothing.
+## How a chat is deleted
 
-## Page
+1. A note with the members and their directories is stored, so that a crash can be settled later.
+2. First clean-up only: a chat that is not in the archive yet is archived.
+3. The delete lock of core is taken for every member, the chat itself first. While it is held, nobody can load or
+   write these Sessions.
+4. Every log must be unchanged since the scan.
+5. `unarchiveSession` is called. Core waits for the plugin's listener inside its write queue, so no pin, restore or
+   archive can come in between. The listener looks again at use, pins, loaded Sessions and archive records, deletes
+   the subagents and then the chat, and always ends with an error, so that core writes nothing.
+6. The directories say what is gone. Registry, rows and open browsers follow.
 
-The bundle patch inserts row `dsh-session-retention`, and the browser half registers `plugins.row.config`
-under `dsh-session-retention#dsh-session-retention`, which gives that row a **Configure** control whose page
-is headed by `locale/en.json`'s `meta.title` / `meta.description`. The page renders the six fields on the
-Host-supplied form (`form.state` + `form.mutate`, one atomic write fenced by the revision it read), the last
-run's numbers, and the three controls: Preview cleanup, Delete now (two clicks: the first states what it will
-do), and Empty trash now (also two clicks).
+The plugin never stops work and never removes a schedule.
+
+## Check at every host update
+
+- `sessionPersistence.reserveDeletion`, and `list()` with the log file in `location`.
+- `archiveSession` and `unarchiveSession` wait for `workspace/session-activity` and `workspace/session-unarchiving`
+  inside the write queue of the registry, and the queue keeps the `AsyncLocalStorage` context of the caller.
+- The providers of `workspace/session-activity` read memory only.
+- `ctx.fiber.task`: unloading waits for the current chat before the listeners are removed.
+- The lock file of a Session is called `session.lock`. With another name every chat counts as changed and is kept.
+- The tables `session_projcache.sessions`, `dsh_session_workspaces.labels` and `dsh_session_workspaces.pins`.
+
+## Known limits
+
+- If the plugin was off while the last two or more chats of the archive were restored and archived again in the same
+  order, their old archive times still count.
+- Until the next restart DSH accepts the id of a deleted Session for a pin or an archive. That has no effect, and the
+  next run removes the entry.
+- A Session with an unreadable header is not listed by DSH, so it is neither archived nor deleted. If the listing
+  fails, nothing happens and the page shows the reason.
+- A plugin that always refuses `workspace/session-unarchiving` keeps the id of a deleted chat in the archive; it is
+  shown as pending.
+- If the worktree plugin of DSH is installed, archiving a chat can remove a git worktree that the chat has created,
+  as it does when you archive by hand.
 
 ## Build
 
 ```sh
 pnpm install && pnpm run check && pnpm run build
 ```
-
-`lib/index.js` is the Host half; `lib/client.js` carries the `__ModuleLoader__.load` wrapper the shell's
-module loader requires.

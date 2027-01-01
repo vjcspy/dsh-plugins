@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session retention",
-    "description": "Delete chat Sessions older than N days"
+    "description": "Archive chats that are idle for a week and delete them after two, except pinned ones"
   }
 }
