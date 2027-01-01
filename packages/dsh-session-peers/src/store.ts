@@ -241,11 +241,18 @@ export class Store {
     const seq = this.nextSeq()
     const id = `d-${seq}`
     this.contain('direct message', this.domain.table('direct').put(id, { ...direct, id, seq }))
-    return (outcome) => {
-      this.contain('direct message', this.domain.table('direct').update(id, current => ({
-        ...current, delivery: applyOutcome(current.delivery, outcome),
-      })))
-    }
+    return (outcome) => { this.setDirect(id, outcome) }
+  }
+
+  /**
+   * Record what happened to a direct message.
+   * @param id - its record.
+   * @param outcome - its new state.
+   */
+  setDirect(id: string, outcome: Outcome): void {
+    this.contain('direct message', this.domain.table('direct').update(id, current => ({
+      ...current, delivery: applyOutcome(current.delivery, outcome),
+    })))
   }
 
   /**

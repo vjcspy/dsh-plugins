@@ -152,7 +152,8 @@ export interface FileRef {
  * - `rejected`, `expired`: the Human said no, or did not decide in time.
  * - `failed`: see `problem`. With a `requestId` the request stays open, and the Human can accept it again.
  * - `not_sent`: refused before it was sent (see `problem`), or the host restarted while it waited for the Human.
- * - `unknown`: the host stopped while it was sending. It is never sent again by itself.
+ * - `unknown`: the host stopped while it was sending, or before the target took the message. It is never sent
+ *   again by itself; a notice tells a target that runs again about a post, and the state is then `in_log`.
  */
 export type DeliveryState =
   | 'waiting_for_step' | 'sending' | 'queued' | 'in_log' | 'awaiting_human'

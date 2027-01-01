@@ -1,7 +1,7 @@
 /**
  * Facts about one Session that core does not publish: how its last turn ended, whether it takes part
- * in a debate, which thread posts it was told about, and whether its agent waits for an answer of the
- * Human.
+ * in a debate, which thread posts it was told about, which messages
+ * reached its log, and whether its agent waits for an answer of the Human.
  *
  * All but the last are a Session projection, so they survive a restart and a rewind, and can be read for
  * an unloaded Session from the state cache. The last is live only: it is unknown for a wait that began before
@@ -39,6 +39,8 @@ const peerStateSchema = z.object({
   step: z.number().int().nullable(),
   /** Thread posts that a notice of this plugin named in the log, as long as a notice could name them again. */
   noticed: z.array(z.string()),
+  /** Messages of the Human and of other Sessions that reached the log, as long as a lost one could be announced. */
+  received: z.array(z.object({ id: z.string(), time: z.number() })),
 })
 
 /** Source kind of the notices about threads and files. */
@@ -104,9 +106,9 @@ export function turnEndOf(reason: TurnEndReason): PeerState['lastTurnEnd'] {
 
 const peerProjection = {
   key: STATE_KEY,
-  stateVersion: 2,
+  stateVersion: 3,
   stateSchema: peerStateSchema,
-  init: (): PeerState => ({ lastTurnEnd: 'none', stoppedTurn: null, debate: false, lastActivity: null, step: null, noticed: [] }),
+  init: (): PeerState => ({ lastTurnEnd: 'none', stoppedTurn: null, debate: false, lastActivity: null, step: null, noticed: [], received: [] }),
   apply(state: PeerState, event): PeerState {
     switch (event.type) {
       case 'turn/start':
@@ -126,12 +128,16 @@ const peerProjection = {
           ? { ...state, lastTurnEnd: 'none', stoppedTurn: null }
           : state
       case 'user/message': {
-        const posts = coverageOf(event.data.source)?.posts ?? []
+        const limit = event.time - NEWS_AGE
+        const { id, source } = event.data
+        if (source.kind === 'user' || source.kind === 'agent-message') {
+          return { ...state, received: [...state.received.filter(({ time }) => time > limit), { id, time: event.time }] }
+        }
+        const posts = coverageOf(source)?.posts ?? []
         if (posts.length > 0) {
-          const limit = event.time - NEWS_AGE
           return { ...state, noticed: [...new Set([...state.noticed, ...posts])].filter(id => seqOf(id) > limit) }
         }
-        return !state.debate && (event.data.source.kind as string) === DEBATE_SOURCE_KIND ? { ...state, debate: true } : state
+        return !state.debate && (source.kind as string) === DEBATE_SOURCE_KIND ? { ...state, debate: true } : state
       }
       default:
         return state

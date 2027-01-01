@@ -21,12 +21,13 @@ import { PeersError } from './eligibility.ts'
 import type { Eligibility } from './eligibility.ts'
 import { notSent } from './outbox.ts'
 import type { Outbox } from './outbox.ts'
+import { isQueued } from './questions.ts'
 import type { Questions } from './questions.ts'
 import { needsNewLook } from './requests.ts'
 import type { PeerRequests } from './requests.ts'
 import { NEWS_AGE } from './state.ts'
 import type { PeerStates } from './state.ts'
-import type { Outcome, Post, Store } from './store.ts'
+import type { DeliveryRecord, Outcome, Post, Store } from './store.ts'
 import { resolveFiles } from './touches.ts'
 import type { Touches, Writer } from './touches.ts'
 import type { PostBody, SessionLabel } from './types.ts'
@@ -92,6 +93,12 @@ export class Threads {
   constructor(ctx: Context, deps: ThreadsDeps) {
     this.ctx = ctx
     this.deps = deps
+    // The agent takes no input before this event is over, so a lost post is known before its first step.
+    ctx.on('agent/created', ({ agent }) => {
+      this.findLost(agent)
+      return undefined
+    })
+    for (const agent of ctx.agents.list()) if (agent.status === 'idle') this.findLost(agent)
   }
 
   /** @returns all threads, in no particular order. */
@@ -225,11 +232,37 @@ export class Threads {
     for (const post of posts) {
       const delivery = post.deliveries.find(({ session: { id } }) => id === session.id)
       if (delivery === undefined) continue
-      if (delivery.state === 'waiting_for_step') void this.deps.store.setDelivery(post.id, session.id, { state: 'in_log' })
+      if (delivery.state === 'waiting_for_step' || delivery.state === 'unknown') void this.deps.store.setDelivery(post.id, session.id, { state: 'in_log' })
       const thread = this.get(post.thread)
-      if (thread === undefined || post.author === null || post.copy || thread.author?.id === session.id
+      // The Human asks by a message; only one that was lost is found here.
+      if (thread === undefined || (post.author === null && delivery.state !== 'unknown') || post.copy
+        || (post.author !== null && thread.author?.id === session.id)
         || delivery.state === 'queued' || thread.posts.some(({ author, seq }) => author?.id === session.id && seq > post.seq)) continue
-      this.deps.questions.found(session.id, post.id, { askerId: brandString<SessionId>(post.author.id), text: post.text, thread: thread.id })
+      this.deps.questions.found(session.id, post.id, { askerId: post.author === null ? null : brandString<SessionId>(post.author.id), text: post.text, thread: thread.id })
+    }
+  }
+
+  /**
+   * A stopping host empties the inboxes. A message that is then neither in the log nor in the inbox of its
+   * target never arrived: a post becomes news again, a direct message is only marked.
+   */
+  private findLost(agent: Agent): void {
+    const { states, store } = this.deps
+    try {
+      const { id, session } = agent
+      const received = new Set(states.of(session).received.map(message => message.id))
+      const isLost = (seq: number, { session: target, state, messageId }: DeliveryRecord): boolean =>
+        target.id === id && state === 'queued' && seq > Date.now() - NEWS_AGE
+        && messageId !== undefined && !received.has(messageId) && !isQueued(agent, messageId)
+      for (const posts of store.allThreads().values()) {
+        for (const post of posts) {
+          if (post.deliveries.some(delivery => isLost(post.seq, delivery))) void store.setDelivery(post.id, id, { state: 'unknown' })
+        }
+      }
+      for (const direct of store.directs()) if (isLost(direct.seq, direct.delivery)) store.setDirect(direct.id, { state: 'unknown' })
+    } catch (error) {
+      // A failing listener would keep the Session from loading.
+      this.ctx.logger.warn(`lost messages for Session "${agent.id}" were not looked for`, error)
     }
   }
 
