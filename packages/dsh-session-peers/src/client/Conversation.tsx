@@ -142,6 +142,8 @@ function Posts({ store, surface, payload }: { readonly store: ThreadsStore; read
   const scrollKey = `${surface} conversation`
   /** Distance from the end; the end is what stays in place when older posts come in above. */
   const distance = useRef(store.scroll.get(scrollKey) ?? 0)
+  /** Size of the list when its position was taken over last; empty while it is not on screen. */
+  const settledSize = useRef('')
   const rowAbove = useRef<HTMLDivElement>(null)
   const rowHeight = useRef(0)
   /** `seq` of the newest post at the moment the first new one was on screen: up to there the Human reads downwards. */
@@ -210,31 +212,35 @@ function Posts({ store, surface, payload }: { readonly store: ThreadsStore; read
     rowHeight.current = height
   }, [side])
 
-  useLayoutEffect(() => {
+  const settle = useCallback((): void => {
     const element = scroller.current
-    if (element === null || content.current === null) return
-    // New posts, a taller composer and late layout all change a height. Only somebody at the end moves with it.
-    const observer = new ResizeObserver(() => {
-      if (distance.current <= AT_END_PX) element.scrollTop = element.scrollHeight
-      else if (element.clientHeight > 0) distance.current = element.scrollHeight - element.clientHeight - element.scrollTop
-      look()
-    })
-    observer.observe(element)
+    if (element === null) return
+    const { scrollHeight, clientHeight } = element
+    const size = clientHeight === 0 ? '' : `${scrollHeight} ${clientHeight}`
+    const isResized = size !== settledSize.current
+    settledSize.current = size
+    if (size === '') return
+    // New posts, a taller composer and late layout all change the size, and somebody at the end moves with it.
+    // The browser then scrolls too (clamping, scroll anchoring), and its event comes before the observer's:
+    // only a scroll at unchanged size is the Human leaving the end.
+    if (isResized && distance.current <= AT_END_PX) element.scrollTop = scrollHeight
+    distance.current = scrollHeight - clientHeight - element.scrollTop
+    store.scroll.set(scrollKey, distance.current)
+    look()
+  }, [store, scrollKey, look])
+
+  useLayoutEffect(() => {
+    if (scroller.current === null || content.current === null) return
+    const observer = new ResizeObserver(settle)
+    observer.observe(scroller.current)
     observer.observe(content.current)
     document.addEventListener('visibilitychange', look)
     return () => {
       observer.disconnect()
       document.removeEventListener('visibilitychange', look)
     }
-  }, [look])
+  }, [settle, look])
 
-  const onScroll = (): void => {
-    const element = scroller.current
-    if (element === null || element.clientHeight === 0) return
-    distance.current = element.scrollHeight - element.clientHeight - element.scrollTop
-    store.scroll.set(scrollKey, distance.current)
-    look()
-  }
   const loadOlder = async (): Promise<void> => {
     setLoading(true)
     await store.loadOlder(thread.id)
@@ -249,7 +255,7 @@ function Posts({ store, surface, payload }: { readonly store: ThreadsStore; read
   return (
     <>
       {side === 'above' ? <JumpRow side={side} row={rowAbove} onClick={showFirstNew} /> : null}
-      <div ref={scroller} className="dsh-session-peers-posts" role="log" aria-label={thread.title} tabIndex={0} onScroll={onScroll}>
+      <div ref={scroller} className="dsh-session-peers-posts" role="log" aria-label={thread.title} tabIndex={0} onScroll={settle}>
         <div ref={content}>
           {before === null
             ? null
