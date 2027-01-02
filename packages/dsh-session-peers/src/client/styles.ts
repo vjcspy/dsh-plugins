@@ -48,7 +48,7 @@ const SHARED = `
 .dsh-session-peers-notice { color: ${WARN_TEXT}; }
 .dsh-session-peers-error { margin: 0; font-size: 13px; color: ${ERROR_TEXT}; overflow-wrap: anywhere; }
 .dsh-session-peers-problem { max-height: 100px; overflow-y: auto; }
-:where(:is(.dsh-session-peers-app, .dsh-session-peers-dialog) :is(button, input, [tabindex='0']):focus-visible) { outline: ${FOCUS}; outline-offset: 2px; }
+:where(:is(.dsh-session-peers-app, .dsh-session-peers-dialog, .dsh-session-peers-ext, .dsh-session-peers-key-form) :is(button, input, [tabindex='0']):focus-visible) { outline: ${FOCUS}; outline-offset: 2px; }
 .dsh-session-peers-tag { padding: 0 7px; border-radius: 6px; font-size: 11.5px; line-height: 18px; font-weight: 500; white-space: nowrap; background: var(--dsw-alias-interactive-bg-hover); color: ${MUTED_TEXT}; }
 .dsh-session-peers-tag[data-tone='open'] { background: var(--dsw-alias-state-business-tertiary); color: ${LINK_TEXT}; }
 .dsh-session-peers-tag[data-tone='warn'] { background: var(--dsw-alias-state-warn-tertiary); color: ${WARN_TEXT}; }
@@ -77,18 +77,18 @@ const NAMES = `
 .dsh-session-peers-lead > span:first-child { flex: none; }
 .dsh-session-peers-lead > span:first-child, .dsh-session-peers-lead > span > [role='img'] { display: inline-flex; }
 .dsh-session-peers-stop { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
-.dsh-session-peers-app .dsh-session-peers-session { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; height: 24px; padding: 0 8px 0 3px; border: 0; border-radius: 7px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 20px; font-weight: 500; text-align: start; }
-.dsh-session-peers-app button.dsh-session-peers-session { cursor: pointer; }
+:is(.dsh-session-peers-app, .dsh-session-peers-ext) .dsh-session-peers-session { box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; height: 24px; padding: 0 8px 0 3px; border: 0; border-radius: 7px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); font-family: inherit; font-size: 13px; line-height: 20px; font-weight: 500; text-align: start; }
+:is(.dsh-session-peers-app, .dsh-session-peers-ext) button.dsh-session-peers-session { cursor: pointer; }
 .dsh-session-peers-session > span:last-child { min-width: 0; max-width: 305px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dsh-session-peers-app .dsh-session-peers-session[data-kind] { padding-right: 0; background: none; }
-.dsh-session-peers-app .dsh-session-peers-session[data-kind='gone'] { color: var(--dsw-alias-label-secondary); }
+:is(.dsh-session-peers-app, .dsh-session-peers-ext) .dsh-session-peers-session[data-kind] { padding-right: 0; background: none; }
+:is(.dsh-session-peers-app, .dsh-session-peers-ext) .dsh-session-peers-session[data-kind='gone'] { color: var(--dsw-alias-label-secondary); }
 .dsh-session-peers-session[data-kind='gone'] .dsh-session-peers-avatar { filter: grayscale(1); opacity: 0.8; }
 .dsh-session-peers-stop > .dsh-session-peers-tag { flex: none; }
 .dsh-session-peers-session[data-kind] ~ .dsh-session-peers-tag { margin-inline-start: 6px; }
-.dsh-session-peers-app button.dsh-session-peers-session:not(:last-child) { border-start-end-radius: 0; border-end-end-radius: 0; }
-.dsh-session-peers-app button.dsh-session-peers-session + .dsh-session-peers-tag { border-radius: 0 7px 7px 0; line-height: 24px; }
+:is(.dsh-session-peers-app, .dsh-session-peers-ext) button.dsh-session-peers-session:not(:last-child) { border-start-end-radius: 0; border-end-end-radius: 0; }
+:is(.dsh-session-peers-app, .dsh-session-peers-ext) button.dsh-session-peers-session + .dsh-session-peers-tag { border-radius: 0 7px 7px 0; line-height: 24px; }
 .dsh-session-peers-app .dsh-session-peers-others { height: 24px; padding: 0 6px; border: 0; border-radius: 7px; background: none; color: var(--dsw-alias-label-secondary); font-size: 12px; cursor: pointer; }
-.dsh-session-peers-app .dsh-session-peers-name { display: inline; min-width: 0; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+:is(.dsh-session-peers-app, .dsh-session-peers-ext) .dsh-session-peers-name { display: inline; min-width: 0; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
 `
 
 const CONFIGURATION = `
@@ -313,17 +313,26 @@ const EXTERNAL = `
 .dsh-session-peers-who-unit { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
 
 .dsh-session-peers-ext { container: dsh-session-peers-ext / inline-size; min-width: 0; margin-block: 10px; border-radius: var(--dsw-radius-xl); background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-soft); overflow: clip; scroll-margin: 16px; color: var(--dsw-alias-label-primary); }
-.dsh-session-peers-ext > header { display: grid; grid-template-columns: 32px minmax(0, 1fr) max-content; align-items: center; gap: 0 12px; padding: 12px 16px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); background: color-mix(in srgb, var(--dsw-alias-state-done-primary) 5%, var(--dsw-alias-bg-layer-1)); }
+.dsh-session-peers-incoming { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 30%; background: var(--dsw-alias-state-business-tertiary); color: ${MARK_TEXT}; }
+/* The card of a message from another Session has the same frame in the accent of the app, once per letter. */
+.dsh-session-peers-ext { --dsh-session-peers-ext-accent: var(--dsw-alias-state-done-primary); }
+.dsh-session-peers-ext[data-from='session'] { --dsh-session-peers-ext-accent: var(--dsw-alias-state-business-primary); }
+.dsh-session-peers-ext > section + section { border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.dsh-session-peers-ext > header, .dsh-session-peers-ext > section > header { display: grid; grid-template-columns: 32px minmax(0, 1fr) max-content; align-items: center; gap: 0 12px; padding: 12px 16px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); background: color-mix(in srgb, var(--dsh-session-peers-ext-accent) 5%, var(--dsw-alias-bg-layer-1)); }
 .dsh-session-peers-ext-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
 .dsh-session-peers-ext-line b { min-width: 0; font-size: 14px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
 .dsh-session-peers-ext-source { display: flex; align-items: flex-start; gap: 5px; margin: 1px 0 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
 .dsh-session-peers-ext-source svg { flex: none; margin-top: 2.5px; }
 .dsh-session-peers-ext-source b { font-weight: 400; }
+.dsh-session-peers-ext-source > span { min-width: 0; overflow-wrap: anywhere; }
+.dsh-session-peers-ext .dsh-session-peers-ext-source .dsh-session-peers-name { color: ${LINK_TEXT}; font-weight: 500; }
+.dsh-session-peers-ext-line .dsh-session-peers-lead { gap: 6px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); }
 .dsh-session-peers-ext[data-via='internet'] .dsh-session-peers-ext-source :is(b, svg) { font-weight: 600; color: var(--dsw-alias-label-primary); }
-.dsh-session-peers-ext > header time { align-self: start; font-size: 12px; line-height: 22px; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
+.dsh-session-peers-ext > header time, .dsh-session-peers-ext > section > header time { align-self: start; font-size: 12px; line-height: 22px; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
 .dsh-session-peers-ext-text { padding: 12px 16px 14px; }
 /* Ten lines. The height is there because a clamp does not count the lines of a code block. */
 .dsh-session-peers-ext-text[data-cut='true'] > div { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 10; max-height: 210px; overflow: hidden; }
+.dsh-session-peers-ext-text[data-cut='true'][data-long='true'] > div { mask-image: linear-gradient(#000 calc(100% - 28px), rgb(0 0 0 / 25%)); }
 .dsh-session-peers-ext-text:not(:last-child) { padding-bottom: 4px; }
 .dsh-session-peers-ext-more { padding: 2px 10px 10px; }
 .dsh-session-peers-ext-more button { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border: 0; border-radius: var(--dsw-radius-sm); background: none; color: ${LINK_TEXT}; font: inherit; font-size: 13px; line-height: 20px; font-weight: 500; cursor: pointer; }
@@ -333,7 +342,13 @@ const EXTERNAL = `
 .dsh-session-peers-ext[data-flash] { animation: dsh-session-peers-flash 1.8s ease-out; }
 @keyframes dsh-session-peers-flash { 0%, 45% { box-shadow: 0 0 0 2px var(--dsw-alias-state-done-primary); } 100% { box-shadow: 0 0 0 2px transparent; } }
 @container dsh-session-peers-ext (max-width: 460px) {
-  .dsh-session-peers-ext > header { gap: 0 10px; padding: 12px; }
+  .dsh-session-peers-ext > header, .dsh-session-peers-ext > section > header { gap: 0 10px; padding: 12px; }
+  /* The time stands next to the tag, so that the sender and the thread have the whole width. */
+  .dsh-session-peers-ext > section > header { position: relative; grid-template-columns: 32px minmax(0, 1fr); align-items: start; }
+  .dsh-session-peers-ext > section > header time { position: absolute; inset: 12px 12px auto auto; line-height: 18px; }
+  .dsh-session-peers-ext-line .dsh-session-peers-lead { flex-basis: 100%; align-items: flex-start; line-height: 24px; }
+  .dsh-session-peers-ext-line .dsh-session-peers-stop { flex-wrap: wrap; row-gap: 2px; }
+  .dsh-session-peers-ext > section .dsh-session-peers-ext-line { row-gap: 4px; }
   .dsh-session-peers-ext-text { padding-inline: 12px; }
   .dsh-session-peers-ext-more { padding-inline: 6px; }
 }
@@ -374,6 +389,13 @@ const KEYS = `
 .dsh-session-peers-key-form input[type='text']:focus-visible { outline: ${FOCUS}; }
 .dsh-session-peers-key-form input[type='text'][aria-invalid='true'] { border: 1.5px solid var(--dsw-alias-state-error-primary); }
 .dsh-session-peers-choices { display: grid; gap: 8px; width: 100%; }
+.dsh-session-peers-choices[data-pair] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dsh-session-peers-hours { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dsh-session-peers-key-form .dsh-session-peers-hours > input[type='text'] { width: 88px; font-variant-numeric: tabular-nums; }
+.dsh-session-peers-hours > span { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-inline-start: 6px; }
+.dsh-session-peers-hours button { height: 28px; padding: 0 10px; border: 0; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; cursor: pointer; }
+.dsh-session-peers-hours button[aria-pressed='true'] { background: var(--dsw-alias-state-business-tertiary); color: ${LINK_TEXT}; font-weight: 500; }
+.dsh-session-peers-key-form > .dsh-session-peers-standing { color: ${WARN_TEXT}; }
 .dsh-session-peers-choice { position: relative; display: grid; grid-template: auto 1fr / 16px minmax(0, 1fr) 16px; align-content: start; gap: 2px 8px; padding: 11px 12px; border-radius: var(--dsw-radius-md); box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l4); cursor: pointer; }
 .dsh-session-peers-choice > svg { margin-top: 2px; color: var(--dsw-alias-label-secondary); }
 .dsh-session-peers-choice b { min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
@@ -407,8 +429,8 @@ const RESPONSIVE = `
   .dsh-session-peers-app :is(.dsh-session-peers-nav button, .dsh-session-peers-agent, .dsh-session-peers-card):not([aria-current='true']):hover, .dsh-session-peers-app :is(.dsh-session-peers-to, .dsh-session-peers-add, .dsh-session-peers-chip button):not(:disabled):hover { background: var(--dsw-alias-interactive-bg-hover); }
   .dsh-session-peers-app .dsh-session-peers-used:hover { text-decoration: underline; text-underline-offset: 3px; }
   .dsh-session-peers-ext-more button:hover, .dsh-session-peers-choice:not(:has(:disabled, :checked)):hover { background: var(--dsw-alias-interactive-bg-hover); }
-  .dsh-session-peers-app button.dsh-session-peers-session:hover { background: var(--dsw-alias-interactive-bg-active); }
-  .dsh-session-peers-app :is(button.dsh-session-peers-session:hover > span:last-child, button.dsh-session-peers-place:hover > span, :is(.dsh-session-peers-name, .dsh-session-peers-others, .dsh-session-peers-more, .dsh-session-peers-reach-toggle):hover) { text-decoration: underline; text-decoration-color: currentColor; text-underline-offset: 3px; }
+  :is(.dsh-session-peers-app, .dsh-session-peers-ext) button.dsh-session-peers-session:hover { background: var(--dsw-alias-interactive-bg-active); }
+  :is(.dsh-session-peers-app, .dsh-session-peers-ext) :is(button.dsh-session-peers-session:hover > span:last-child, button.dsh-session-peers-place:hover > span, :is(.dsh-session-peers-name, .dsh-session-peers-others, .dsh-session-peers-more, .dsh-session-peers-reach-toggle):hover) { text-decoration: underline; text-decoration-color: currentColor; text-underline-offset: 3px; }
 }
 @container dsh-session-peers-app (max-width: 980px) {
   .dsh-session-peers-columns { grid-template-columns: 200px minmax(0, 1fr); }
@@ -459,13 +481,14 @@ const RESPONSIVE = `
 /* Touch areas of 36px. The button "Used" gets its own outside the box, so that the row does not grow. */
 @media (max-width: 760px) {
   .dsh-session-peers-app .dsh-session-peers-key-btn { height: 36px; padding: 0 12px; }
-  .dsh-session-peers-ext-more button, .dsh-session-peers-select { height: 36px; }
+  .dsh-session-peers-ext-more button, .dsh-session-peers-hours button, .dsh-session-peers-select { height: 36px; }
   :is(.dsh-session-peers-app, .dsh-session-peers-key-dialog) .dsh-session-peers-key-segments [role='tab'] { height: 36px; }
   .dsh-session-peers-key-line { min-height: 36px; }
-  .dsh-session-peers-key { row-gap: 0; }
+  .dsh-session-peers-key { row-gap: 4px; }
+  .dsh-session-peers-key-line { row-gap: 4px; }
   .dsh-session-peers-key > .dsh-session-peers-outside { margin-top: 4px; }
-  .dsh-session-peers-key button.dsh-session-peers-session { position: relative; }
-  .dsh-session-peers-key button.dsh-session-peers-session::after { content: ''; position: absolute; inset: -6px 0; }
+  :is(.dsh-session-peers-key, .dsh-session-peers-ext) button.dsh-session-peers-session { position: relative; }
+  :is(.dsh-session-peers-key, .dsh-session-peers-ext) button.dsh-session-peers-session::after { content: ''; position: absolute; inset: -6px 0; }
   .dsh-session-peers-used::after { content: ''; position: absolute; inset: -9px 0; }
 }
 @media (pointer: coarse) {

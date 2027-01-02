@@ -4,16 +4,16 @@
  * @module dsh-session-peers/client/ExternalCard
  */
 
-import { memo, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
-import { IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { memo, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
+import { CutText } from './CutText.tsx'
 import { holdInView } from './external-jump.ts'
 import type { ExternalJump } from './external-jump.ts'
 import type {} from './external-message.ts'
 import { ExternalTag, Outside, VIA } from './External.tsx'
 import type { LOCALE_NAMESPACE } from './locales.ts'
-import { clock, MessageText } from './ui.tsx'
+import { clock } from './ui.tsx'
 
 /** Props the renderer binds for the card. */
 export type ExternalCardProps = PropsRuntime<'conversation.chat.node', 'external-message'> & PropsLocale<typeof LOCALE_NAMESPACE>
@@ -26,23 +26,9 @@ export type ExternalCardProps = PropsRuntime<'conversation.chat.node', 'external
 export function createExternalCard(jump: ExternalJump) {
   return memo(function ExternalCard({ node, t }: ExternalCardProps) {
     const { keyId, keyName, via, time, text } = node.data
-    const textId = useId()
     const card = useRef<HTMLElement>(null)
-    const body = useRef<HTMLDivElement>(null)
-    const [whole, setWhole] = useState(false)
-    const [isLong, setIsLong] = useState(false)
     const [flash, setFlash] = useState(false)
     const isWanted = useSyncExternalStore(jump.subscribe, () => jump.wanted === keyId)
-
-    useEffect(() => {
-      // The text is cut inside the frame, which keeps its padding.
-      const element = body.current?.firstElementChild
-      if (element == null || whole) return
-      // How much ten lines hold depends on the width.
-      const observer = new ResizeObserver(() => { setIsLong(element.scrollHeight > element.clientHeight + 1) })
-      observer.observe(element)
-      return () => { observer.disconnect() }
-    }, [whole])
 
     useEffect(() => {
       if (!isWanted) return
@@ -77,16 +63,7 @@ export function createExternalCard(jump: ExternalJump) {
           </div>
           <time dateTime={new Date(time).toISOString()}>{at}</time>
         </header>
-        <div ref={body} id={textId} className="dsh-session-peers-ext-text" data-cut={!whole}><MessageText t={t} text={text} /></div>
-        {isLong
-          ? (
-            <div className="dsh-session-peers-ext-more">
-              <button type="button" aria-expanded={whole} aria-controls={textId} onClick={() => { setWhole(!whole) }}>
-                {t(whole ? 'showLess' : 'showAll')}<IconChevronDownOutlineRegular size={14} />
-              </button>
-            </div>
-          )
-          : null}
+        <CutText t={t} text={text} />
       </article>
     )
   })

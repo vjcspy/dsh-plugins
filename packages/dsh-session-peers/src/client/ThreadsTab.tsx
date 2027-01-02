@@ -1,5 +1,5 @@
 /**
- * The tab in the right sidebar: what waits for the Human, the threads, the one-time keys and the direct
+ * The tab in the right sidebar: what waits for the Human, the threads, the keys for outside tools and the direct
  * messages of the Session that is open. A thread opens in place.
  *
  * @module dsh-session-peers/client/ThreadsTab

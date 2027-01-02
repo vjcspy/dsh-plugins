@@ -4,7 +4,7 @@
  *
  * `eligibility` decides who takes part, `outbox` is the way of every message, `delivery` owns the inboxes,
  * `questions` follows what has no answer yet, and `requests` holds what needs the consent of the Human.
- * `external` takes the one message of a tool outside DSH and brings it into its Session.
+ * `external` takes the messages of tools outside DSH and brings them into their Sessions.
  * `threads` posts, `notices` tells running agents about it, `touches` knows who wrote which file, and
  * `store` keeps all of it. The browser half works through `routes`, whose contract is `types`.
  *

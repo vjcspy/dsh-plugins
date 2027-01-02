@@ -25,7 +25,6 @@ import type {
   AgentPayload, CreateKeyBody, CreateKeyPayload, DecideBody, DecidePayload, ErrorCode, KeysPayload, MessagesPayload, PostBody, PostPayload,
   Recipient, RequestsPayload, RevokeKeyPayload, SeenBody, SeenPayload, ThreadPayload, ThreadsPayload,
 } from './types.ts'
-import { keyView } from './views.ts'
 import type { Views } from './views.ts'
 
 /** Both verbs reach each route, so a wrong one gets `405` instead of the `404` of the channel. */
@@ -144,13 +143,13 @@ function seenOf(body: Fields): SeenBody {
   return { threadId, seq: seq as number }
 }
 
-function keyOrderOf(body: Fields): CreateKeyBody {
-  const { sessionId, name, validHours, reach, address } = body
-  if (typeof sessionId !== 'string' || typeof name !== 'string' || typeof validHours !== 'number'
+function keyOrderOf(body: Fields): CreateKeyBody & { readonly reusable: boolean } {
+  const { sessionId, name, validHours, reusable = false, reach, address } = body
+  if (typeof sessionId !== 'string' || typeof name !== 'string' || typeof validHours !== 'number' || typeof reusable !== 'boolean'
     || (reach !== 'this_machine' && reach !== 'internet') || (reach === 'internet' ? typeof address !== 'string' : address !== undefined)) {
-    throw new Refusal(400, 'INVALID_KEY', 'the body must be {"sessionId": string, "name": string, "validHours": integer, "reach": "this_machine"} or the same with "reach": "internet" and "address": string')
+    throw new Refusal(400, 'INVALID_KEY', 'the body must be {"sessionId": string, "name": string, "validHours": integer, "reach": "this_machine"} or the same with "reach": "internet" and "address": string. "reusable": boolean is optional')
   }
-  return { sessionId, name, validHours, reach, ...typeof address === 'string' ? { address } : {} }
+  return { sessionId, name, validHours, reusable, reach, ...typeof address === 'string' ? { address } : {} }
 }
 
 /** Why a key was not made, in the words of the contract. */
@@ -236,7 +235,7 @@ export function registerRoutes(ctx: Context, { version, requests, store, threads
     try {
       keys = views.keyCounters(here)
     } catch (error) {
-      ctx.logger.warn('the counters of the one-time keys cannot be read', error)
+      ctx.logger.warn('the counters of the keys for outside tools cannot be read', error)
     }
     return {
       version, messaging: messaging(), open: waiting.requests.length + waiting.confirmations.length + waiting.external.length, ...waiting,
@@ -290,7 +289,7 @@ export function registerRoutes(ctx: Context, { version, requests, store, threads
     }
     try {
       const { key, secret, prompt } = await externals.create({ ...order, createdBy: 'human' }, signal)
-      return { key: keyView(key), secret, prompt }
+      return { key: views.key(key), secret, prompt }
     } catch (error) {
       throw error instanceof PeersError ? keyRefusal(error) : error
     }
@@ -299,7 +298,7 @@ export function registerRoutes(ctx: Context, { version, requests, store, threads
     if (typeof id !== 'string') throw new Refusal(400, 'INVALID_KEY', 'the body must be {"id": string}')
     const key = await externals.revoke(id)
     if (key === undefined) throw new Refusal(404, 'KEY_NOT_FOUND', `no key "${id}"`)
-    const view = { key: keyView(key) }
+    const view = { key: views.key(key) }
     if (view.key.state !== 'revoked') throw new Refusal(409, 'KEY_ENDED', 'the key was used or has expired, so there is nothing to revoke', view)
     return view
   })

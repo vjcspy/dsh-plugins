@@ -233,7 +233,7 @@ function Page({ store, requests, settings, keys, showMessage }: ThreadsPageDeps)
         <nav className="dsh-session-peers-nav" aria-label={t('views')}>
           <NavButton {...nav} view="threads" icon={<ThreadsIcon />} label={t('threads')} count={board?.threads.filter(({ unread }) => unread > 0).length ?? 0} tone="new" />
           <NavButton {...nav} view="messages" icon={<LogIcon />} label={t('allMessages')} short={t('agentMessages')} />
-          <NavButton {...nav} view="keys" icon={<KeyIcon />} label={t('oneTimeKeys')} short={t('keysShort')} count={waitingKeys} hint={t('keysWaiting', { count: waitingKeys })} />
+          <NavButton {...nav} view="keys" icon={<KeyIcon />} label={t('keysForTools')} short={t('keysShort')} count={waitingKeys} hint={t('keysWaiting', { count: waitingKeys })} />
           <NavButton {...nav} view="waiting" icon={<IconClockOutlineRegular />} label={t('waitingForYou')} short={t('waitingShort')} count={waiting} tone="due" />
           <NavButton {...nav} view="files" icon={<FileIcon />} label={t('sharedFiles')} short={t('filesShort')} count={board?.files.length ?? 0} />
           <NavButton {...nav} view="agents" icon={<IconUsersOutlineRegular />} label={t('agents')} />

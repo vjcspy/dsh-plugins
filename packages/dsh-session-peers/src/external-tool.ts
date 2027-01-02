@@ -1,5 +1,5 @@
 /**
- * The tool that makes a one-time key for a tool outside DSH.
+ * The tool that makes a key for a tool outside DSH.
  *
  * @module dsh-session-peers/external-tool
  */
@@ -21,10 +21,11 @@ export function registerExternalTool(ctx: Context, tools: AgentToolRegistry, { e
   ctx.effect(() => tools.register(defineTool({
     name: 'session_external_key',
     host: 'independent',
-    description: 'Make a one-time key so that a tool outside DSH, for example Claude Code in a terminal, can send one report into this Session. Returns the text to add to its prompt. Never for agents inside DSH: they use session_message or send_message.',
+    description: 'Make a key so that a tool outside DSH, for example Claude Code in a terminal, can send reports into this Session. Returns the text to add to its prompt. Never for agents inside DSH: they use session_message or send_message.',
     parameters: {
       name: { type: 'string', required: true, description: 'What it is for, at most 80 characters.' },
-      valid_hours: { type: 'integer', description: '1 to 168, default 24.' },
+      reusable: { type: 'boolean', description: 'true: any number of messages until it expires. Default false: one message.' },
+      valid_hours: { type: 'integer', description: 'Whole hours, default 24.' },
       reach: {
         type: 'string', enum: ['this_machine', 'internet'],
         description: '"internet" only if the tool runs on another computer. Default "this_machine".',
@@ -42,11 +43,15 @@ export function registerExternalTool(ctx: Context, tools: AgentToolRegistry, { e
       },
       render: (_args, value) => [{ type: 'text', text: `${value.next}\n\n${value.prompt}` }],
     },
-    presentCall: args => ({ card: 'generic', kind: 'other', title: 'Make a one-time key', rawInput: args.name, content: [] }),
+    presentCall: args => ({ card: 'generic', kind: 'other', title: 'Make a key for another tool', rawInput: args.name, content: [] }),
     async execute(args, exec) {
       const caller = eligibility.caller(exec.agent)
       const { key, prompt } = await externals.create(
-        { sessionId: caller.id, name: args.name, validHours: args.valid_hours ?? 24, reach: args.reach ?? 'this_machine', createdBy: 'agent' }, exec.signal,
+        {
+          sessionId: caller.id, name: args.name, validHours: args.valid_hours ?? 24, reusable: args.reusable ?? false,
+          reach: args.reach ?? 'this_machine', createdBy: 'agent',
+        },
+        exec.signal,
       )
       return { prompt, valid_until: new Date(key.expiresAt).toISOString(), next: NEXT_STEP }
     },

@@ -42,7 +42,7 @@ export interface PopupSnapshot {
   readonly firstSeen: ReadonlyMap<string, number>
   /** Threads with a post that is new to the Human. */
   readonly unread: number
-  /** One-time keys: `revision` is undefined until the first answer, `waiting` is the counter. */
+  /** Keys for outside tools: `revision` is undefined until the first answer, `waiting` is the counter. */
   readonly keys: { readonly revision: string | undefined; readonly waiting: number }
   /** Setting `messaging`, undefined until the first answer. */
   readonly messaging: boolean | undefined

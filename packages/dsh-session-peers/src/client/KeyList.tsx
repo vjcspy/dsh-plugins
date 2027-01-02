@@ -1,5 +1,5 @@
 /**
- * The one-time keys as a list: in the tab those of its Session, on the page those of all Sessions.
+ * The keys for tools outside DSH as a list: in the tab those of its Session, on the page those of all Sessions.
  *
  * @module dsh-session-peers/client/KeyList
  */
@@ -15,9 +15,9 @@ import type { KeysStore } from './keys-store.ts'
 import type { PeersLocaleKey } from './locales.ts'
 import { knownTitle, SessionNames, useSessionState } from './SessionName.tsx'
 import type { Place } from './threads-store.ts'
-import { clock, duration, Empty, Pending, titleOf, useUi } from './ui.tsx'
+import { clock, counted, duration, Empty, Pending, titleOf, useUi } from './ui.tsx'
 
-/** Where the message of a used key is. `in_log` is not here: the key then leads to the message. */
+/** Where the newest message of a key is. `in_log` is not here: the key then leads to the message. */
 const ARRIVED = {
   waits_for_run: { text: 'arrivedWaits', tone: 'open' },
   waiting_for_step: { text: 'arrivedWaits', tone: 'open' },
@@ -41,23 +41,36 @@ export interface KeyListDeps {
 function State({ of: key, showMessage }: { readonly of: KeyView; readonly showMessage: KeyListDeps['showMessage'] }) {
   const { t, now } = useUi()
   const canOpen = useSessionState(key.session.id) === 'open'
-  const { state, message, expiresAt, endedAt } = key
+  const { state, reusable, messages, waiting, message, expiresAt, endedAt } = key
   const at = endedAt === null ? '' : clock(endedAt, now)
   const tag = (text: string, tone?: 'open' | 'warn'): ReactNode => <span className="dsh-session-peers-tag" data-tone={tone}>{text}</span>
-  if (state === 'open') return tag(t('keyOpen', { time: duration(t, now, expiresAt) }), 'open')
-  if (state !== 'used' || message === null) return tag(t(state === 'revoked' ? 'keyRevoked' : 'keyExpired', { time: at }))
-  if (message.state !== 'in_log') return tag(t(ARRIVED[message.state].text), ARRIVED[message.state].tone)
-  return canOpen
-    ? (
-      <button
-        type="button"
-        className="dsh-session-peers-used"
-        aria-label={t('keyUsedLabel', { time: at })}
-        title={t('keyUsedHint')}
-        onClick={() => { showMessage(key) }}
-      >{t('keyUsed', { time: at })}<ToIcon size={12} /></button>
-    )
-    : tag(t('keyUsed', { time: at }))
+  const arrived = (where: DeliveryState, text: string): ReactNode => {
+    if (where !== 'in_log') return tag(t(ARRIVED[where].text), ARRIVED[where].tone)
+    return canOpen
+      ? (
+        <button
+          type="button"
+          className="dsh-session-peers-used"
+          aria-label={t('showMessageLabel', { text })}
+          title={t('keyUsedHint')}
+          onClick={() => { showMessage(key) }}
+        >{text}<ToIcon size={12} /></button>
+      )
+      : tag(text)
+  }
+  const ended = tag(t(state === 'revoked' ? 'keyRevoked' : 'keyExpired', { time: at }))
+  const left = { time: duration(t, now, expiresAt) }
+  if (!reusable) {
+    if (state === 'open') return tag(t('keyOpen', left), 'open')
+    return state === 'used' && message !== null ? arrived(message.state, t('keyUsed', { time: at })) : ended
+  }
+  return (
+    <>
+      {state === 'open' ? tag(t('keyOpenMany', left), 'open') : ended}
+      <span>{counted(t, messages, 'messagesOne', 'messagesMany')}{waiting === 0 ? '' : t('messagesWaiting', { count: waiting })}</span>
+      {message === null ? null : arrived(message.state, t('lastMessage', { time: clock(message.receivedAt, now) }))}
+    </>
+  )
 }
 
 function KeyRow({ of: key, deps: { keys, showMessage }, withSession = false, onEnd }: {
@@ -68,7 +81,7 @@ function KeyRow({ of: key, deps: { keys, showMessage }, withSession = false, onE
   readonly onEnd: (key: KeyView, isRevoked: boolean) => void
 }) {
   const { t } = useUi()
-  const { id, name, state, reach, createdBy, session } = key
+  const { id, name, state, reusable, reach, createdBy, session } = key
   const revoke = useRef<HTMLButtonElement>(null)
   const keep = useRef<HTMLButtonElement>(null)
   const [asks, setAsks] = useState(false)
@@ -125,7 +138,7 @@ function KeyRow({ of: key, deps: { keys, showMessage }, withSession = false, onE
               keepIt()
             }}
           >
-            <p>{t('revokeAsk')}</p>
+            <p>{t(reusable ? 'revokeAskMany' : 'revokeAsk')}</p>
             <span>
               <Button ref={keep} className="dsh-session-peers-btn dsh-session-peers-key-btn" variant="outline" onClick={keepIt}>{t('keep')}</Button>
               <Button className="dsh-session-peers-btn dsh-session-peers-key-btn" variant="primary" disabled={busy} onClick={() => { void revokeIt() }}>{t('revoke')}</Button>
@@ -184,8 +197,8 @@ export function KeySection({ deps, session, takesKey, isVisible }: {
     >{t('newKey')}</Button>
   )
   return (
-    <section className="dsh-session-peers-keys" aria-label={t('oneTimeKeys')}>
-      <header><h2>{t('oneTimeKeys')}</h2>{own.length === 0 ? null : make}</header>
+    <section className="dsh-session-peers-keys" aria-label={t('keysForTools')}>
+      <header><h2>{t('keysForTools')}</h2>{own.length === 0 ? null : make}</header>
       {own.map(key => <KeyRow key={key.id} of={key} deps={deps} onEnd={end} />)}
       {toast}
       {own.length > 0 ? null
@@ -222,7 +235,7 @@ export function KeysView({ deps, place, onFilter }: {
     <>
       <div className="dsh-session-peers-bar dsh-session-peers-log-head">
         <div>
-          <h2 ref={heading} tabIndex={-1}>{t('oneTimeKeys')}</h2>
+          <h2 ref={heading} tabIndex={-1}>{t('keysForTools')}</h2>
           <p>{t('keysIntro')}</p>
         </div>
         <SegmentedControl

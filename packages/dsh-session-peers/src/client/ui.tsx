@@ -63,6 +63,22 @@ export function UiProvider({ t, agents = NO_AGENTS, links = NO_LINKS, children }
   return <UiContext value={value}>{children}</UiContext>
 }
 
+/**
+ * Supply the context of one card in the chat. It has no clock: a chat can hold many cards, and none shows a relative time.
+ * @param props.t - the translator the renderer bound.
+ * @param props.links - opens Sessions.
+ * @param props.children - the card.
+ * @returns the card.
+ */
+export function CardProvider({ t, links, children }: {
+  readonly t: Translate
+  readonly links: SessionLinks
+  readonly children: ReactNode
+}) {
+  const value = useMemo((): Ui => ({ t, now: Date.now(), agents: new Map(), links }), [t, links])
+  return <UiContext value={value}>{children}</UiContext>
+}
+
 /** @returns the context of the surface. */
 export function useUi(): Ui {
   const ui = useContext(UiContext)
@@ -221,12 +237,13 @@ export const baseName = (path: string): string => path.split('/').at(-1) ?? path
 /**
  * @param at - a moment.
  * @param now - the current one.
- * @returns the time of day, with the date when it was not today.
+ * @returns the time of day, with the date when it is another day, and with the year when it is another one.
  */
 export function clock(at: number, now: number): string {
-  const isToday = new Date(at).toDateString() === new Date(now).toDateString()
+  const [day, today] = [new Date(at), new Date(now)]
   return new Intl.DateTimeFormat(document.documentElement.lang || undefined, {
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...isToday ? {} : { day: 'numeric', month: 'short' },
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...day.toDateString() === today.toDateString() ? {} : { day: 'numeric', month: 'short' },
+    ...day.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' },
   }).format(at)
 }
 

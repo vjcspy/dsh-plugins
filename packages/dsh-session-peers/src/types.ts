@@ -104,7 +104,7 @@ export interface ConfirmationView {
   readonly expiresAt: number
 }
 
-/** Where a one-time key works, and which way an external message came. The page calls the first one "This computer". */
+/** Where a key works, and which way an external message came. The page calls the first one "This computer". */
 export type ExternalReach = 'this_machine' | 'internet'
 
 /** Setting `externalMessages`: `off` closes the route, `this_machine` only its public way. */
@@ -171,7 +171,7 @@ export interface RequestsPayload {
   readonly threads: { readonly revision: string; readonly unread: number }
   /**
    * Read `GET keys` again when `revision` changed. `waiting` counts the keys that wait for a message, and the ones
-   * whose message waits for the agent or for the Human.
+   * with a message that waits for the agent or for the Human.
    */
   readonly keys: { readonly revision: string; readonly waiting: number }
 }
@@ -457,7 +457,7 @@ export interface SeenPayload {
   readonly unread: number
 }
 
-/** One one-time key. The key itself is never here: only the answer that creates it has it. */
+/** One key for a tool outside DSH. The key itself is never here: only the answer that creates it has it. */
 export interface KeyView {
   readonly id: string
   readonly name: string
@@ -466,16 +466,28 @@ export interface KeyView {
   readonly createdBy: 'human' | 'agent'
   readonly createdAt: number
   readonly expiresAt: number
-  /** `used`: see `message`. A used key never expires and cannot be revoked. */
+  /** Works for any number of messages until it ends. Otherwise for one. */
+  readonly reusable: boolean
+  /** `used` is only a key for one message: it never expires and cannot be revoked. */
   readonly state: 'open' | 'used' | 'expired' | 'revoked'
   /** When it was used, expired or was revoked; `null` while it is open. */
   readonly endedAt: number | null
-  /** Its message, only for `used`. `requestId` as in {@link DeliveryView}. */
+  /** Messages that arrived since the key was made. */
+  readonly messages: number
+  /** The ones of them that the agent does not have yet: they wait for a run or for the Human. */
+  readonly waiting: number
+  /**
+   * The newest message that is still stored, in every state. So it can be `null` while `messages` is more than 0.
+   * `requestId` as in {@link DeliveryView}.
+   */
   readonly message: {
+    /** The `keyId` in the source of the message. */
+    readonly id: string
     readonly state: DeliveryState
     readonly requestId: string | null
     /** Sequence number of the message in the log of the Session, only for `in_log`. */
     readonly seq: number | null
+    readonly receivedAt: number
   } | null
 }
 
@@ -496,8 +508,10 @@ export interface CreateKeyBody {
   readonly sessionId: string
   /** 1 to 80 characters in one line. */
   readonly name: string
-  /** 1 to 168. */
+  /** A whole number of hours for which {@link keyEnd} knows an end. */
   readonly validHours: number
+  /** Any number of messages until the key ends; absent: one message. */
+  readonly reusable?: boolean
   readonly reach: ExternalReach
   /** Only for `internet`, and then needed: the address of {@link KeysPayload} that was on screen. */
   readonly address?: string
@@ -543,6 +557,18 @@ export type ErrorCode =
 export type Answer<T> =
   | { readonly success: true; readonly data: T }
   | { readonly success: false; readonly error: { readonly code: ErrorCode; readonly message: string }; readonly data?: T }
+
+/**
+ * When a new key ends. The one rule for the hours, in the tool, in the route and in the dialog.
+ * @param validHours - what somebody chose.
+ * @param now - when the key is made.
+ * @returns the time; `null` when it is not a whole number of hours from 1, or no date can express the end.
+ */
+export function keyEnd(validHours: number, now: number): number | null {
+  const end = now + validHours * 3_600_000
+  // A local time can be up to one day later than the same time in UTC.
+  return Number.isInteger(validHours) && validHours >= 1 && !Number.isNaN(new Date(end + 86_400_000).getTime()) ? end : null
+}
 
 const BASE = '/api/dsh-session-peers'
 

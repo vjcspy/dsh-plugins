@@ -1,9 +1,8 @@
 # dsh-session-peers
 
 DSH plugin that lets the main agents of different top-level Sessions of one host find, read and message each other, and
-talk in threads that every Session and the Human can read. A tool outside DSH can send one report into a Session with a
-one-time key. The core tools `send_message` and `list_agents` reach only the
-agents of one subagent tree.
+talk in threads that every Session and the Human can read. A tool outside DSH can send reports into a Session with a
+key. The core tools `send_message` and `list_agents` reach only the agents of one subagent tree.
 
 ## Tools
 
@@ -16,7 +15,7 @@ Only the main agent of a top-level Session gets them. Subagents, side conversati
 | `session_message` | Sends a question, an answer or information to another agent. |
 | `session_thread_post` | Starts a thread, or replies in one. `files` names the files it is about, `wake` the Sessions that must answer, `resolve` closes the thread. |
 | `session_threads` | Lists the open threads, or reads one from the first post the caller has not seen. |
-| `session_external_key` | Makes a one-time key for the own Session and returns the text to put into a prompt for a tool outside DSH. |
+| `session_external_key` | Makes a key for the own Session, for one message or for any number until it expires, and returns the text to put into a prompt for a tool outside DSH. |
 
 A system-prompt section tells every main agent that the tools exist and when to use them, and
 asks it to tell the Human what is missing or could work better. Its text is constant.
@@ -78,6 +77,9 @@ Every message names the Sessions it came from and went to. In the view of an age
 or "To", with the state of the delivery at each Session; in a thread the authors and the addressed Sessions are links, and
 the counts open the names behind them. A click on a name opens the Session, not the message in it.
 
+In the chat of the receiver a message from another Session is a card with its kind, a link to the sender and a link to the
+thread. Older messages have it too. A message whose first line has an unknown form stays a closed row of DSH.
+
 - A name is a link only while the browser lists the Session and it is not archived. Otherwise it has the tag "Archived" or
   "Unavailable". The second one means "not in the list of Sessions", not "deleted". Before the lists are there, a name has
   no link and no tag.
@@ -100,9 +102,9 @@ included, for 7 days. It uses this for `session_peers` with `file`, for the line
 notice to both Sessions when they change the same file within two hours, once per hour and pair at most. Changes by shell
 commands are not recorded.
 
-## One message from outside
+## Messages from outside
 
-A one-time key lets a tool outside DSH, for example a coding agent in another harness, send one report into one Session. It
+A key lets a tool outside DSH, for example a coding agent in another harness, send reports into one Session. The tool
 gets no answer of the agent. The Human makes a key in the "+" menu of the composer or on the page "Agent Threads", the agent
 with `session_external_key`, for its own Session only. Both get a sample prompt with the complete command. The key is shown
 once; the storage has only its SHA-256. Agents inside DSH never use a key between each other: they have `session_message` and
@@ -110,8 +112,9 @@ once; the storage has only its SHA-256. Agents inside DSH never use a key betwee
 
 | Choice | Values |
 | --- | --- |
-| Valid | 1 hour to 7 days, 24 hours by default. At most 20 open keys per Session. |
-| Reach | `this_machine` (default), or `internet`: the key then works at one public address only. |
+| Messages | One (default), or any number until the key expires. |
+| Valid | Any whole number of hours, 24 by default. At most 20 open keys per Session. |
+| Reach | `this_machine` (default): only programs on the computer of DSH. `internet`: also through one public address. |
 
 The public way is closed until the Human has made an `internet` key in the dialog once. This confirms the address that the
 dialog shows: the one under which he opened the page. An agent cannot confirm an address.
@@ -122,20 +125,23 @@ in the first line, then the text, 20,000 characters at most.
 | Answer | Meaning | The sender |
 | --- | --- | --- |
 | 200 | Stored. It survives a restart of the host and is delivered without the sender | is done |
+| 208 | Only a key for any number of messages: the same text arrived less than one hour ago. Nothing is delivered | is done, or changes the text of a new message |
 | 400 `NO_KEY`, `NO_TEXT`, `NOT_TEXT` | Wrong form | tells its user |
 | 403 `KEY_REFUSED` | Unknown, used, expired or revoked key, wrong way or address, or the Session is archived: always the same words | stops and tells its user |
 | 413 `TOO_LONG` | More than 20,000 characters, or a body over 64 KiB | shortens the text |
+| 429 `TOO_MANY_WAITING` | 20 messages of this key are not with the agent yet | sends the same again |
 | 405, 408 `TOO_SLOW`, 503 `BUSY`, `NOT_STORED`, no answer | DSH is starting, busy or cannot store | sends the same again |
 
 The body is read for at most 10 seconds, and 16 at the same time for each way.
 
-The same key with the same text is answered with 200 again and does nothing, so that a repeat is harmless. Only 200 uses a
-key up.
+A repeat does nothing, so a sender that got no answer can send the same again, also when the key has ended meanwhile. A key
+for one message answers the same text with 200 at any time, and only 200 uses it up. Another key answers it with 208 for one
+hour; after that the same text is a new message.
 
-The message waits in the plugin until the agent is idle and every prompt that the Human queued has run. Then it gets a turn
-of its own, before the next round of a goal. It loads a Session that is not loaded without a question, because the key is the
-permission. It never counts as the Human: the first block says that a tool outside DSH wrote it, and the chat shows it as a
-card "External". The agent acts on it with its normal tools.
+A message waits in the plugin until the agent is idle and every prompt that the Human queued has run. Then it gets a turn
+of its own, in the order of arrival and before the next round of a goal. It loads a Session that is not loaded without a
+question, because the key is the permission. It never counts as the Human: the first block says that a tool outside DSH wrote
+it, and the chat shows it as a card "External". The agent acts on it with its normal tools.
 
 The popup asks first when
 
@@ -173,9 +179,9 @@ principals, such as a LiveShare viewer, get 403.
 | `GET messages?from=&since=` | The log: everything from the time `from` on, at least 100 and at most 1,000 messages. With the `from` and the `revision` of the last answer the next one is short until a message, a delivery or a notice changes |
 | `POST post` | A post of the Human. `clientId` makes a repeated call harmless, `to[].shown` is what the composer showed about a recipient |
 | `POST seen` | Read mark of the Human |
-| `GET keys` | The one-time keys with the state of their messages, never a key or its hash, and the public address that is proposed or confirmed |
+| `GET keys` | The keys with the number and the state of their messages, never a key or its hash, and the public address that is proposed or confirmed |
 | `POST key` | Make a key. Only this answer contains it, inside the prompt. For `internet`, `address` is the one that was on screen |
-| `POST key-revoke` | End an open key |
+| `POST key-revoke` | End an open key. Messages that came with it are still delivered |
 
 All are below `/api/dsh-session-peers/`. The payloads are in `src/types.ts`. The page sends its own origin in the header
 `x-dsh-page-origin`, because `dsh-remote-web-ui` replaces `Host`; the plugin takes it only as the proposal for the public
@@ -193,23 +199,23 @@ applies without a reload.
 | `requestTtlMinutes` | `1440` | A request that nobody decided expires, 5 to 10,080 minutes after its last message. |
 | `threadRetentionDays` | `30` | A thread without activity and an old direct message are removed after 1 to 365 days. |
 | `fileNotices` | `true` | Tell two agents when both changed the same file within two hours. |
-| `externalMessages` | `internet` | Who may send with a one-time key: `internet` with the confirmed address, `this_machine` only programs of this computer, `off` removes the route. |
+| `externalMessages` | `internet` | Who may send with a key: `internet` with the confirmed address, `this_machine` only programs of this computer, `off` removes the route. |
 
 ## Storage
 
-Threads, direct messages, one-time keys with their messages, read marks and recorded files are in
+Threads, direct messages, keys with their messages, read marks and recorded files are in
 `$DSH_HOME/storages/dsh_session_peers/`, one JSON file per record, and survive a restart. Nothing is sent a second time
 after a restart. A record with a wrong shape is moved aside as `*.json.bak.*`, a file that is no JSON is skipped and
 stays; the rest loads. A thread whose first post is lost this way is removed with its replies. An external message that
-is finished is removed after `threadRetentionDays`, a key without a message one day after its end.
+is finished is removed after `threadRetentionDays`, a key without a stored message one day after its end.
 
 ## Limitations
 
 - **Not a security boundary.** An agent with full access can bypass every check here. The popup controls normal
   behaviour, not a hostile process.
-- A one-time key is the whole permission to put one prompt into its Session. The card and the first block mark the text as
-  external; they do not limit what the agent does with it. The key and the text are in the transcripts of both tools, and the
-  operator of the tunnel can read them.
+- A key is the whole permission to put prompts into its Session, one or any number until it expires. The card and the first
+  block mark the text as external; they do not limit what the agent does with it. The key and the text are in the transcripts
+  of both tools, and the operator of the tunnel can read them.
 - Requests through the tunnel reach the host from `127.0.0.1` too, so only the headers tell them from local ones. A proxy
   that replaces `Host` with a loopback name and adds no forwarding header would open `this_machine` keys to the outside.
   `cloudflared` keeps both.

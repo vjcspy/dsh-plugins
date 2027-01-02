@@ -1,5 +1,5 @@
 /**
- * The dialog that makes a one-time key: first a form, then the text for the other tool.
+ * The dialog that makes a key for another tool: first a form, then the text for the other tool.
  *
  * The key exists in this browser only while the second step is open. So that step asks before it closes without a
  * copy, and a copy that the browser refused leaves the text selected for the Human.
@@ -11,23 +11,26 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { ComponentType, ReactNode, SyntheticEvent } from 'react'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import {
-  Button, IconCheckOutlineRegular, IconCopyOutlineRegular, Modal, SegmentedControl, writeClipboard,
+  Button, IconCheckOutlineRegular, IconClockOutlineRegular, IconCopyOutlineRegular, Modal, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { keyEnd } from '../types.ts'
 import type { CreateKeyPayload, ErrorCode, ExternalReach } from '../types.ts'
 import type { Failure } from './api.ts'
 import { VIA } from './External.tsx'
+import { DirectIcon } from './icons.tsx'
 import { useDialog, useKeys } from './keys-store.ts'
 import type { KeysStore } from './keys-store.ts'
 import type { LOCALE_NAMESPACE, PeersLocaleKey } from './locales.ts'
 import type { SessionLinks } from './session-links.ts'
-import { clock, UiProvider, useUi } from './ui.tsx'
+import { clock, counted, UiProvider, useUi } from './ui.tsx'
 
 /** Longest name the host takes. */
 const MAX_NAME = 80
 const COPIED_MS = 2_400
 
+/** Shortcuts; every other number is as good. */
 const HOURS = [
   { value: '1', text: 'oneHour' },
   { value: '24', text: 'oneDay' },
@@ -45,21 +48,21 @@ const REFUSED: Partial<Record<ErrorCode, PeersLocaleKey>> = {
 /** Props the renderer binds for the dialog. */
 export type KeyDialogProps = PropsLocale<typeof LOCALE_NAMESPACE>
 
-function Choice({ reach, chosen, title, children, disabled = false, onChoose }: {
-  readonly reach: ExternalReach
-  readonly chosen: ExternalReach
+function Choice({ group, chosen, Icon, title, children, disabled = false, onChoose }: {
+  readonly group: string
+  readonly chosen: boolean
+  readonly Icon: ComponentType<IconProps>
   readonly title: string
   readonly children: ReactNode
   readonly disabled?: boolean
-  readonly onChoose: (reach: ExternalReach) => void
+  readonly onChoose: () => void
 }) {
   const id = useId()
-  const Icon: ComponentType<IconProps> = VIA[reach].Icon
   return (
     <label className="dsh-session-peers-choice">
       <Icon size={16} />
       <b>{title}</b>
-      <input type="radio" name="reach" checked={chosen === reach} disabled={disabled} aria-describedby={id} onChange={() => { onChoose(reach) }} />
+      <input type="radio" name={group} checked={chosen} disabled={disabled} aria-describedby={id} onChange={onChoose} />
       <small id={id}>{children}</small>
     </label>
   )
@@ -71,18 +74,25 @@ function Form({ store, session, title, onMade }: {
   readonly title: string
   readonly onMade: (made: CreateKeyPayload) => void
 }) {
-  const { t } = useUi()
+  const { t, now } = useUi()
   const { data } = useKeys(store)
   const id = useId()
   const input = useRef<HTMLInputElement>(null)
   const [name, setName] = useState('')
   const [isNameMissing, setIsNameMissing] = useState(false)
-  const [hours, setHours] = useState<typeof HOURS[number]['value']>('24')
+  const hoursInput = useRef<HTMLInputElement>(null)
+  const [reusable, setReusable] = useState(false)
+  const [hours, setHours] = useState('24')
+  const [isHoursAsked, setIsHoursAsked] = useState(false)
   const [reach, setReach] = useState<ExternalReach>('this_machine')
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<Failure | undefined>(undefined)
   const internet = data?.allowed === 'internet' ? data.internet : null
   const isOff = data?.allowed === 'off'
+  const isNumber = /^\d+$/.test(hours.trim()) && Number(hours) > 0
+  const end = isNumber ? keyEnd(Number(hours), now) : null
+  // An empty field is no mistake while the Human writes another number.
+  const showsWrongHours = end === null && (hours.trim() !== '' || isHoursAsked)
 
   const submit = async (event: SyntheticEvent): Promise<void> => {
     event.preventDefault()
@@ -91,10 +101,15 @@ function Form({ store, session, title, onMade }: {
       input.current?.focus()
       return
     }
+    if (end === null) {
+      setIsHoursAsked(true)
+      hoursInput.current?.focus()
+      return
+    }
     setBusy(true)
     setFailure(undefined)
     const result = await store.create({
-      sessionId: session, name: name.trim(), validHours: Number(hours), reach,
+      sessionId: session, name: name.trim(), reusable, validHours: Number(hours), reach,
       ...reach === 'internet' && internet !== null ? { address: internet.address } : {},
     })
     setBusy(false)
@@ -108,7 +123,7 @@ function Form({ store, session, title, onMade }: {
       open
       className="dsh-session-peers-key-dialog"
       contentClassName="dsh-session-peers-key-content"
-      title={t('oneTimeKey')}
+      title={t('keyForTool')}
       closeLabel={t('close')}
       onClose={() => { store.close() }}
       footer={(
@@ -143,27 +158,50 @@ function Form({ store, session, title, onMade }: {
             {t(isNameMissing ? 'keyNameMissing' : 'keyNameHint')}
           </p>
         </div>
+        <fieldset className="dsh-session-peers-field">
+          <legend>{t('agentMessages')}</legend>
+          <div className="dsh-session-peers-choices" data-pair>
+            <Choice group="count" chosen={!reusable} Icon={DirectIcon} title={t('oneMessage')} onChoose={() => { setReusable(false) }}>{t('oneMessageHint')}</Choice>
+            <Choice group="count" chosen={reusable} Icon={IconClockOutlineRegular} title={t('untilExpires')} onChoose={() => { setReusable(true) }}>{t('untilExpiresHint')}</Choice>
+          </div>
+        </fieldset>
         <div className="dsh-session-peers-field">
-          <span className="dsh-session-peers-field-label">{t('validFor')}</span>
-          <SegmentedControl
-            id={`${id}-hours`}
-            className="dsh-session-peers-key-segments"
-            label={t('validFor')}
-            value={hours}
-            options={HOURS.map(({ value, text }) => ({ value, label: t(text) }))}
-            onChange={setHours}
-          />
+          <label htmlFor={`${id}-hours`}>{t('validFor')}</label>
+          <div className="dsh-session-peers-hours">
+            <input
+              ref={hoursInput}
+              id={`${id}-hours`}
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              value={hours}
+              aria-invalid={showsWrongHours}
+              aria-describedby={`${id}-end`}
+              onChange={(event) => {
+                setHours(event.target.value)
+                setIsHoursAsked(false)
+              }}
+            />
+            {t('hours')}
+            <span role="group" aria-label={t('validFor')}>
+              {HOURS.map(({ value, text }) => <button key={value} type="button" aria-pressed={hours.trim() === value} onClick={() => { setHours(value) }}>{t(text)}</button>)}
+            </span>
+          </div>
+          <p id={`${id}-end`} className={showsWrongHours ? 'dsh-session-peers-error' : 'dsh-session-peers-hint'} role={showsWrongHours ? 'alert' : undefined}>
+            {end === null ? t(isNumber ? 'hoursTooMany' : 'hoursWrong') : t('keyEnds', { time: clock(end, now) })}
+          </p>
         </div>
         <fieldset className="dsh-session-peers-field">
           <legend>{t('whoCanUse')}</legend>
           <div className="dsh-session-peers-choices">
-            <Choice reach="this_machine" chosen={reach} title={t('thisComputer')} onChoose={setReach}>{t('thisComputerHint')}</Choice>
+            <Choice group="reach" chosen={reach === 'this_machine'} Icon={VIA.this_machine.Icon} title={t('thisComputer')} onChoose={() => { setReach('this_machine') }}>{t('thisComputerHint')}</Choice>
             <Choice
-              reach="internet"
-              chosen={reach}
+              group="reach"
+              chosen={reach === 'internet'}
+              Icon={VIA.internet.Icon}
               title={internet === null ? t('internet') : t('internetAddress', { address: internet.address })}
               disabled={internet === null}
-              onChoose={setReach}
+              onChoose={() => { setReach('internet') }}
             >
               {data === undefined ? t('loadingData')
                 : data.allowed !== 'internet' ? t('internetOff')
@@ -171,8 +209,8 @@ function Form({ store, session, title, onMade }: {
                     : <>{t('internetHint')}{internet.confirmed ? null : <><br />{t('internetConfirm')}</>}</>}
             </Choice>
           </div>
-          <p className="dsh-session-peers-hint">{t('keyPower')}</p>
         </fieldset>
+        <p className={reusable ? 'dsh-session-peers-hint dsh-session-peers-standing' : 'dsh-session-peers-hint'}>{t(reusable ? 'keyPowerMany' : 'keyPower')}</p>
         {failure === undefined ? null : <p className="dsh-session-peers-error" role="alert">{known === undefined ? t('failed', { message: failure.message }) : t(known)}</p>}
       </form>
     </Modal>
@@ -205,7 +243,7 @@ function Made({ store, made: { key, secret, prompt } }: { readonly store: KeysSt
   const [failed, setFailed] = useState<Copied | undefined>(undefined)
   const [atEnd, setAtEnd] = useState(false)
   // Without the list the key still waits: it was made a moment ago.
-  const { state } = data?.keys.find(({ id }) => id === key.id) ?? key
+  const { state, messages } = data?.keys.find(({ id }) => id === key.id) ?? key
   // Nobody misses a key that no tool can use any more.
   const asks = wantsToClose && state === 'open'
 
@@ -252,13 +290,19 @@ function Made({ store, made: { key, secret, prompt } }: { readonly store: KeysSt
     return () => { observer.disconnect() }
   }, [])
 
+  const until = { time: clock(key.expiresAt, now) }
+  const stateText = state !== 'open' ? t(state === 'used' ? 'keyArrived' : 'keyEnded')
+    : !key.reusable ? t('keyWaits', until)
+      : messages === 0 ? t('keyValid', until)
+        : `${t('keyValid', until)} · ${counted(t, messages, 'arrivedOne', 'arrivedMany')}`
+
   const at = prompt.indexOf(secret)
   return (
     <Modal
       open
       className="dsh-session-peers-key-dialog"
       contentClassName="dsh-session-peers-key-content"
-      title={t('keyTitle', { name: key.name })}
+      title={t(key.reusable ? 'keyTitleMany' : 'keyTitle', { name: key.name })}
       closeLabel={t('close')}
       onClose={close}
       footer={(
@@ -309,7 +353,7 @@ function Made({ store, made: { key, secret, prompt } }: { readonly store: KeysSt
         {state === 'open' ? <p>{t('keyOnce')}</p> : null}
         <p className="dsh-session-peers-wait" role="status">
           {state === 'open' ? <i /> : state === 'used' ? <IconCheckOutlineRegular size={14} /> : null}
-          <span>{state === 'open' ? t('keyWaits', { time: clock(key.expiresAt, now) }) : t(state === 'used' ? 'keyArrived' : 'keyEnded')}</span>
+          <span>{stateText}</span>
         </p>
       </div>
     </Modal>

@@ -39,7 +39,7 @@ export function cut(text: string, limit: number): string {
 
 /**
  * @param text - words of one Session that the plugin carries to another one by itself.
- * @returns the text without one-time keys: a key is meant for the tool it was made for.
+ * @returns the text without the keys for outside tools: a key is meant for the tool it was made for.
  */
 export function withoutKeys(text: string): string {
   return text.replace(/dsh1_[\w-]+/gu, 'dsh1_…')

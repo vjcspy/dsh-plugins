@@ -1,6 +1,6 @@
 /**
- * The route for tools outside DSH, the only one of the plugin without a sign-in: the one-time key in the body
- * is the whole permission. Every status has one meaning for the sender: 200 is stored, 400 and 413 mean
+ * The route for tools outside DSH, the only one of the plugin without a sign-in: the key in the body is the whole
+ * permission. Every status has one meaning for the sender: 200 is stored, 208 is stored before, 400 and 413 mean
  * correct the text, 403 means stop, everything else means try again.
  *
  * @module dsh-session-peers/external-route
@@ -162,15 +162,18 @@ export function registerExternalRoute(ctx: Context, { externals, store, setting 
     log.text = `${body.byteLength} bytes`
     const parts = partsOf(body)
     if (!('secret' in parts)) return parts
-    const { status, key } = await externals.receive(parts.secret, parts.text, from, AbortSignal.timeout(BODY_TIMEOUT))
+    const receipt = await externals.receive(parts.secret, parts.text, from, AbortSignal.timeout(BODY_TIMEOUT))
+    const { status, key } = receipt
     if (key !== undefined) {
       log.text += `, key ${key.id}, Session "${key.session.id}", ${status}`
       log.isKnown = true
     }
     switch (status) {
       case 'stored': return { status: 200 }
-      case 'repeated': return { status: 200, code: 'repeated' }
+      // Only a reusable key can send another message, so only its sender must know that this was none.
+      case 'repeated': return { status: key.reusable === undefined ? 200 : 208, code: 'repeated' }
       case 'refused': return REFUSED
+      case 'full': return { status: 429, code: 'TOO_MANY_WAITING', message: 'Too many messages wait for the agent. Wait one minute and send the same text again.' }
       case 'not_stored': return { status: 503, code: 'NOT_STORED', message: 'DSH could not store the text. Wait one minute and send the same text again.' }
     }
   }
@@ -186,7 +189,7 @@ export function registerExternalRoute(ctx: Context, { externals, store, setting 
     }
     // Never the key or the text, whatever the result is. Without a known key anybody could fill the log.
     ctx.logger[log.isKnown ? 'info' : 'debug'](`external message: ${reply.status} ${reply.code ?? 'stored'}, ${log.text}`)
-    const isStored = reply.status === 200
+    const isStored = reply.status < 300
     res.writeHead(reply.status, {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',

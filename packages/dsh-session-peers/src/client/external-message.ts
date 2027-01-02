@@ -21,7 +21,7 @@ export interface ExternalMessageData extends Pick<ExternalMessageSource, 'keyId'
 
 declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
-    /** One message that a tool outside DSH sent with a one-time key. */
+    /** One message that a tool outside DSH sent with a key. */
     'external-message': ExternalMessageData
   }
 }

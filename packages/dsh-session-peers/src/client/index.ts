@@ -1,7 +1,7 @@
 /**
  * Browser half: the page "Agent Threads" with its row in the left sidebar, the tab in the right sidebar,
- * the consent popup on every page, the row's configuration page, the card of an external message in the chat,
- * and the "+" entry of the composer with the dialog that makes a one-time key.
+ * the consent popup on every page, the row's configuration page, the cards of external messages and of messages from
+ * other Sessions in the chat, and the "+" entry of the composer with the dialog that makes a key for another tool.
  *
  * Every contribution is a Cordis effect, so a hot unload removes them together. All data comes from the
  * plugin's own routes: a Session-scoped remote call would load the target. The popup must work without the
@@ -35,12 +35,14 @@ import type { KeyListDeps } from './KeyList.tsx'
 import { KeysStore } from './keys-store.ts'
 import { en, LOCALE_NAMESPACE, zh } from './locales.ts'
 import type { PeersLocaleKey } from './locales.ts'
+import { createPeerCard } from './PeerCard.tsx'
+import { peerMessageDefinition } from './peer-message.ts'
 import { RequestsStore } from './requests-store.ts'
 import { createRequestModal } from './RequestModal.tsx'
 import { SessionLinks } from './session-links.ts'
 import { createSidebarCounter } from './SidebarRow.tsx'
 import { installStyles } from './styles.ts'
-import { ThreadsStore } from './threads-store.ts'
+import { PAGE, ThreadsStore } from './threads-store.ts'
 import { createThreadsPage } from './ThreadsPage.tsx'
 import { createThreadsTab } from './ThreadsTab.tsx'
 
@@ -101,26 +103,36 @@ export function apply(ctx: ClientContext): void {
     )
   })
 
+  const store = new ThreadsStore()
+  let openPage = (): void => {}
   let uncover = (): void => {}
   ctx.inject(['sidebarRight'], ({ sidebarRight }) => {
     uncover = () => { if (sidebarRight.isFullscreen()) sidebarRight.toggleExpanded() }
     return () => { uncover = () => {} }
   })
   const jump = new ExternalJump(() => { uncover() })
+  const openThread = (thread: string): void => {
+    store.go(PAGE, { view: 'threads', thread, opened: true })
+    openPage()
+  }
   ctx.inject(['uiConversation'], (inner) => {
     inner.effect(() => inner.uiConversation.events.register(externalMessageDefinition), `${PLUGIN_ID}: external messages`)
     inner.effect(() => inner.slots.inject('conversation.chat.node', () => inner.slots.register({
       name: 'conversation.chat.node', key: 'external-message', locale: LOCALE_NAMESPACE,
     }, createExternalCard(jump))), `${PLUGIN_ID}: card of an external message`)
+    inner.effect(() => inner.uiConversation.events.register(peerMessageDefinition), `${PLUGIN_ID}: messages from other Sessions`)
+    inner.effect(() => inner.slots.inject('conversation.chat.node', () => inner.slots.register({
+      name: 'conversation.chat.node', key: 'peer-message', locale: LOCALE_NAMESPACE,
+    }, createPeerCard({ links, openThread }))), `${PLUGIN_ID}: card of a message from another Session`)
   })
 
   const keys = new KeysStore(requests)
   const keyList: KeyListDeps = {
     keys,
-    showMessage: ({ id, session, message }) => {
+    showMessage: ({ session, message }) => {
       links.open(session.id)
       // First the history, so that the chat does not open and grow after the jump.
-      if (message?.seq != null) void links.reveal(session.id, message.seq).then(() => { jump.to(id) })
+      if (message?.seq != null) void links.reveal(session.id, message.seq).then(() => { jump.to(message.id) })
     },
   }
   ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
@@ -137,8 +149,6 @@ export function apply(ctx: ClientContext): void {
     }), `${PLUGIN_ID}: "+" entry of the composer`)
   })
 
-  const store = new ThreadsStore()
-  let openPage = (): void => {}
   ctx.inject(['layout'], (inner) => {
     const { layout } = inner
     const page = createThreadsPage({ ...keyList, store, requests, links, settings: ctx.configForms.get(PLUGIN_ID) })

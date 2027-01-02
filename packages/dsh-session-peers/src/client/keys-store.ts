@@ -1,5 +1,5 @@
 /**
- * Browser copy of the one-time keys. It reads them only while a surface shows them, and only when the poll that runs
+ * Browser copy of the keys for tools outside DSH. It reads them only while a surface shows them, and only when the poll that runs
  * on every page says that they changed. A key itself is never here: only the dialog that made it has it.
  *
  * @module dsh-session-peers/client/keys-store
@@ -165,11 +165,6 @@ export const useDialog = (store: KeysStore): string | undefined => useSyncExtern
 
 /**
  * @param key - a key.
- * @returns whether something can still happen with it: no tool used it, or its message is not with the agent yet.
+ * @returns whether something can still happen with it: a tool can use it, or a message of it is not with the agent yet.
  */
-export function isWaiting({ state, message }: KeyView): boolean {
-  if (state === 'open') return true
-  if (message === null) return false
-  // A failed message that the Human can still accept waits for him.
-  return ['waits_for_run', 'sending', 'queued', 'awaiting_human'].includes(message.state) || (message.state === 'failed' && message.requestId !== null)
-}
+export const isWaiting = ({ state, waiting }: KeyView): boolean => state === 'open' || waiting > 0

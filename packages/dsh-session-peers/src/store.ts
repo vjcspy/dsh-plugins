@@ -1,6 +1,6 @@
 /**
  * What the plugin keeps across a restart: the posts of all threads, the direct messages, who read how
- * far, which files a Session wrote, and the one-time keys with the messages that came with them.
+ * far, which files a Session wrote, and the keys for outside tools with the messages that came with them.
  *
  * A thread has no record of its own. It is computed from its posts, so that creating, replying,
  * resolving and reopening are one durable write each. Reads come from an index in memory that follows
@@ -9,6 +9,7 @@
  * @module dsh-session-peers/store
  */
 
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineDomain, domainTable } from '@deepseek-ai/dsh-storage-domain'
@@ -106,8 +107,10 @@ const externalMessageSchema = z.object({
 
 const externalSchema = z.object({
   id: z.string(),
-  /** SHA-256 of the key. The key itself is never stored. */
+  /** SHA-256 of a key for one message, otherwise {@link NO_HASH}. The key itself is never stored. */
   hash: z.string(),
+  /** A key for any number of messages: its SHA-256, and how many arrived, because their records go earlier than it can. */
+  reusable: z.object({ hash: z.string(), received: z.number().int() }).optional(),
   name: z.string(),
   session: label,
   reach: z.enum(['this_machine', 'internet']),
@@ -153,10 +156,33 @@ export type Post = z.infer<typeof postSchema>
 export type Direct = z.infer<typeof directSchema>
 /** One change of a file by a file tool. */
 export type Touch = z.infer<typeof touchSchema>
-/** One stored one-time key, with its message once it was used. */
+/** A stored key, with its message once it was used; or one message of a reusable key, as a used key of its own. */
 export type External = z.infer<typeof externalSchema>
 /** The message that came with a key. */
 export type ExternalMessage = z.infer<typeof externalMessageSchema>
+/**
+ * Instead of the SHA-256 of a key, which has 43 characters. A reusable key and its messages have it, because 0.4.1
+ * knows only `hash`: it then refuses the key, and does not take it for a key for one message.
+ */
+export const NO_HASH = 'none'
+
+/**
+ * The id alone links a message to its reusable key, because 0.4.1 drops fields that it does not know.
+ * @param keyId - id of the key, a UUID.
+ * @returns a new id for one of its messages.
+ */
+export function newMessageId(keyId: string): string {
+  return `${keyId}_${randomUUID()}`
+}
+
+/**
+ * @param id - id of a record.
+ * @returns id of the key it belongs to: its own one, except for a message of a reusable key.
+ */
+export function keyIdOf(id: string): string {
+  return id.replace(/_.*$/u, '')
+}
+
 /** Public addresses of this host. */
 export type Addresses = z.infer<typeof addressesSchema>
 
@@ -328,14 +354,22 @@ export class Store {
     })))
   }
 
-  /** @returns every one-time key. */
+  /** @returns every key, and the messages of the reusable ones. */
   externals(): External[] {
     return [...this.keys.values()]
   }
 
   /**
-   * @param id - key id.
-   * @returns the stored key.
+   * @param keyId - id of a key.
+   * @returns the stored records with a message that came with it: for a key for one message the key itself.
+   */
+  messagesOf(keyId: string): External[] {
+    return this.externals().filter(({ id, message }) => message !== undefined && keyIdOf(id) === keyId)
+  }
+
+  /**
+   * @param id - id of a key or of a message.
+   * @returns the stored record.
    */
   external(id: string): External | undefined {
     return this.keys.get(id)
@@ -366,7 +400,7 @@ export class Store {
    */
   keepExternal(key: External): void {
     this.indexKey(key)
-    this.contain('one-time key', this.domain.table('external').put(key.id, key))
+    this.contain('key for an outside tool', this.domain.table('external').put(key.id, key))
   }
 
   /** @returns the public addresses. */
@@ -523,9 +557,11 @@ export class Store {
     }
     const old = [...this.domain.table('direct').entries()].filter(([, { seq }]) => seq < limit)
     await this.domain.table('direct').deleteMany(old.map(([id]) => id))
-    const ended = this.externals().filter(({ message, revokedAt, expiresAt }) => message === undefined
-      ? (revokedAt ?? expiresAt) < Date.now() - DAY
-      : isSettled(message) && message.receivedAt < limit).map(({ id }) => id)
+    const isOld = ({ message }: External): boolean => message !== undefined && isSettled(message) && message.receivedAt < limit
+    // The page shows a message of a reusable key at its key, so the key stays as long as one of them.
+    const withMessage = new Set(this.externals().filter(record => record.message !== undefined && !isOld(record)).map(({ id }) => keyIdOf(id)))
+    const ended = this.externals().filter(record => isOld(record)
+      || (record.message === undefined && (record.revokedAt ?? record.expiresAt) < Date.now() - DAY && !withMessage.has(record.id))).map(({ id }) => id)
     await this.domain.table('external').deleteMany(ended)
     for (const id of ended) this.keys.delete(id)
     for (const [id, touches] of this.domain.table('touches').entries()) {

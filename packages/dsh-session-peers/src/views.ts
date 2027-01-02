@@ -11,9 +11,10 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { Briefs } from './brief.ts'
 import type { Eligibility } from './eligibility.ts'
-import { isOpen } from './external.ts'
+import { isOpen, isUsed } from './external.ts'
+import type { Used } from './external.ts'
 import type { PeerRequests } from './requests.ts'
-import { HUMAN } from './store.ts'
+import { HUMAN, isSettled, keyIdOf } from './store.ts'
 import type { DeliveryRecord, Direct, External, Post, Store } from './store.ts'
 import type { Thread, Threads } from './threads.ts'
 import type { Touches } from './touches.ts'
@@ -40,30 +41,30 @@ export interface ViewDeps {
   readonly setting: () => ExternalSetting
 }
 
-/** A stored post with its thread, a stored direct message, or a key whose message arrived. `seq` orders them. */
+/** A stored post with its thread, a stored direct message, or a message from outside. `seq` orders them. */
 type Message =
   | { readonly seq: number; readonly thread: Thread; readonly record: Post }
   | { readonly seq: number; readonly thread: null; readonly record: Direct }
-  | { readonly seq: number; readonly external: External }
+  | { readonly seq: number; readonly external: Used }
 
 /** What one delivery shows, of a stored record or of a message from outside. */
 type Delivered = Omit<DeliveryRecord, 'state' | 'messageId'> & { readonly state: DeliveryState }
 
 /** The states of a message from outside, in the words of every other delivery. */
-const STATE_OF_EXTERNAL: Readonly<Record<NonNullable<External['message']>['state'], DeliveryState>> = {
+const STATE_OF_EXTERNAL: Readonly<Record<Used['message']['state'], DeliveryState>> = {
   waiting: 'waits_for_run', handed_over: 'queued', asks: 'awaiting_human', failed: 'failed', in_log: 'in_log', rejected: 'rejected',
   undecided: 'expired', gone: 'failed',
 }
 
-/** The delivery of a message from outside. Its request in the popup has the id of its key. */
-function deliveryOf({ id, session, message }: External): Delivered {
-  const state = message === undefined ? 'sending' : STATE_OF_EXTERNAL[message.state]
+/** The delivery of a message from outside. Its request in the popup has the id of its record. */
+function deliveryOf({ id, session, message }: Used): Delivered {
+  const state = STATE_OF_EXTERNAL[message.state]
   return {
     session, state, woke: state === 'queued' || state === 'in_log',
-    ...message?.state === 'asks' || message?.state === 'failed' ? { requestId: id } : {},
-    ...message?.state === 'gone'
+    ...message.state === 'asks' || message.state === 'failed' ? { requestId: id } : {},
+    ...message.state === 'gone'
       ? { problem: { code: 'TARGET_GONE', message: 'The Session was deleted before its agent got the message.' } }
-      : message?.problem === undefined ? {} : { problem: message.problem },
+      : message.problem === undefined ? {} : { problem: message.problem },
   }
 }
 
@@ -140,20 +141,35 @@ export class Views {
 
   /**
    * @param here - public address of the page that asks, when it came through one.
-   * @returns the one-time keys, newest first, and where a new one can work.
+   * @returns the keys for outside tools, newest first, and where a new one can work.
    */
   keys(here: string | null): KeysPayload {
     const { store, briefs, setting } = this.deps
     const { proposed, confirmed } = store.addresses()
     const address = here ?? confirmed.at(-1) ?? proposed
+    const messages = new Map<string, Used[]>()
+    for (const { external } of this.external()) {
+      const id = keyIdOf(external.id)
+      const known = messages.get(id)
+      if (known === undefined) messages.set(id, [external])
+      else known.push(external)
+    }
     return {
       allowed: setting(),
       internet: address === undefined ? null : { address, confirmed: confirmed.includes(address) },
-      keys: store.externals().sort((a, b) => b.createdAt - a.createdAt).map((key) => {
+      keys: store.externals().filter(({ id }) => keyIdOf(id) === id).sort((a, b) => b.createdAt - a.createdAt).map((key) => {
         const agent = this.ctx.agents.get(brandString<SessionId>(key.session.id))
-        return keyView(key, agent === undefined ? null : briefs.title(agent.session))
+        return keyView(key, messages.get(key.id) ?? [], agent === undefined ? null : briefs.title(agent.session))
       }),
     }
+  }
+
+  /**
+   * @param key - a stored key.
+   * @returns the key as the page shows it, with the title that was stored with it.
+   */
+  key(key: External): KeyView {
+    return keyView(key, this.deps.store.messagesOf(key.id).filter(isUsed), null)
   }
 
   /**
@@ -164,8 +180,7 @@ export class Views {
     const payload = this.keys(here)
     return {
       revision: createHash('sha256').update(JSON.stringify(payload)).digest('base64url').slice(0, 16),
-      waiting: payload.keys.filter(({ state, message }) =>
-        state === 'open' || message?.state === 'waits_for_run' || message?.state === 'queued' || (message?.requestId ?? null) !== null).length,
+      waiting: payload.keys.filter(({ state, waiting }) => state === 'open' || waiting > 0).length,
     }
   }
 
@@ -284,17 +299,17 @@ export class Views {
     }
   }
 
-  private external(): Extract<Message, { external: External }>[] {
-    return this.deps.store.externals().flatMap(external => external.message === undefined ? [] : [{ seq: external.message.receivedAt, external }])
+  private external(): Extract<Message, { external: Used }>[] {
+    return this.deps.store.externals().filter(isUsed).map(external => ({ seq: external.message.receivedAt, external }))
   }
 
   private entry(message: Message, directory: Directory): MessageEntry {
     if ('external' in message) {
-      const { id, name, message: arrived } = message.external
+      const { id, name, message: { message: { content, source } } } = message.external
       return {
         id, time: message.seq,
-        author: { kind: 'external', keyId: id, name, via: arrived?.message.source.via ?? 'internet' },
-        text: arrived?.message.content[1]?.text ?? '', thread: null, copy: false,
+        author: { kind: 'external', keyId: id, name, via: source.via },
+        text: content[1]?.text ?? '', thread: null, copy: false,
         deliveries: [directory.delivery(deliveryOf(message.external))], audience: null, reached: [], change: null,
       }
     }
@@ -391,19 +406,24 @@ export class Views {
   }
 }
 
-/**
- * @param key - a stored key.
- * @param title - title of its Session now, when that is known.
- * @returns the key as the page shows it.
- */
-export function keyView(key: External, title?: string | null): KeyView {
-  const { id, name, session, reach, createdBy, createdAt, expiresAt, revokedAt, message } = key
-  const { state, requestId = null } = deliveryOf(key)
+function messageView(record: Used): NonNullable<KeyView['message']> {
+  const { state, requestId = null } = deliveryOf(record)
+  return { id: record.id, state, requestId, seq: record.message.seq ?? null, receivedAt: record.message.receivedAt }
+}
+
+/** A key as the page shows it. `title` is the one of its Session now, when that is known. */
+function keyView(key: External, messages: readonly Used[], title: string | null): KeyView {
+  const { id, name, session, reach, createdBy, createdAt, expiresAt, revokedAt, reusable, message } = key
+  const newest = [...messages].sort((a, b) => b.message.receivedAt - a.message.receivedAt)[0]
   return {
     id, name, session: { id: session.id, title: title ?? session.title }, reach, createdBy, createdAt, expiresAt,
+    reusable: reusable !== undefined,
     state: message !== undefined ? 'used' : revokedAt !== undefined ? 'revoked' : isOpen(key) ? 'open' : 'expired',
     endedAt: message?.receivedAt ?? revokedAt ?? (isOpen(key) ? null : expiresAt),
-    message: message === undefined ? null : { state, requestId, seq: message.seq ?? null },
+    // The counter can have missed one in a crash.
+    messages: Math.max(reusable?.received ?? 0, messages.length),
+    waiting: messages.filter(({ message }) => !isSettled(message)).length,
+    message: newest === undefined ? null : messageView(newest),
   }
 }
 

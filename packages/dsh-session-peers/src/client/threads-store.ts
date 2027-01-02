@@ -69,7 +69,7 @@ export interface Place {
   readonly flow: 'all' | 'sent' | 'received'
   /** Filter of the log. */
   readonly kind: 'all' | 'threads' | 'direct'
-  /** Filter of the one-time keys. */
+  /** Filter of the keys. */
   readonly keys: 'waiting' | 'all'
   readonly query: string
 }

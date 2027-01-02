@@ -1,5 +1,5 @@
 /**
- * The configuration page: three switches, what one-time keys may do, the expiry time of requests and the
+ * The configuration page: three switches, what keys for outside tools may do, the expiry time of requests and the
  * lifetime of threads.
  *
  * The Plugins panel supplies the Host form, so the page owns no second write path. A switch and a

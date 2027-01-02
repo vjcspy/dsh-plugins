@@ -69,7 +69,7 @@ declare module '@deepseek-ai/dsh-llm/types' {
       readonly form: 'notice'
       readonly summary: string
     }
-    /** The one message of a tool outside DSH that used a one-time key. */
+    /** A message of a tool outside DSH that used a key. */
     'external-message': ExternalMessageSource
   }
 }

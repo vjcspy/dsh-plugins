@@ -20,6 +20,7 @@ import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { PeersError } from './eligibility.ts'
+import { envelope } from './envelope.ts'
 import { isQueued } from './questions.ts'
 import type { Questions } from './questions.ts'
 import type { PeerStates } from './state.ts'
@@ -48,52 +49,6 @@ export interface Admission {
   readonly messageId: string
   readonly targetState: Agent['status']
   readonly runs: 'next_step' | 'own_turn'
-}
-
-/** Characters of a title or a question in the envelope. */
-const LABEL_LIMIT = 80
-
-/**
- * @param text - a title, a name or a path that somebody else chose.
- * @param limit - maximum length of the result.
- * @returns one line without control characters.
- */
-export function label(text: string, limit = LABEL_LIMIT): string {
-  const line = text.replace(/[\p{C}\s]+/gu, ' ').trim()
-  return line.length > limit ? `${line.slice(0, limit - 1)}…` : line
-}
-
-/**
- * @param session - a Session.
- * @returns how a text for a model names it.
- */
-export function nameOf(session: { readonly id: string; readonly title: string | null }): string {
-  return `Session ${session.id} ("${label(session.title ?? 'untitled')}")`
-}
-
-/** The first block, which says who writes and what the receiver has to do. */
-function envelope(sender: Sender, { kind, copyOf, thread }: PeerMessage): string {
-  const from = nameOf(sender)
-  if (thread !== undefined) {
-    const name = `${thread.id} ("${label(thread.title)}")`
-    if (copyOf !== undefined) {
-      return `${from} ended its turn without a post in your thread ${name}. These are its last words there, copied automatically: `
-    }
-    return thread.targetIs === 'author'
-      ? `${from} replied in your thread ${name}: `
-      : `${from} names you in thread ${name}. Others see your answer only there: answer with session_thread_post, thread_id "${thread.id}": `
-  }
-  if (copyOf !== undefined) {
-    return `${from} ended its turn without sending you an answer to "${label(copyOf)}". These are its last words there, copied automatically: `
-  }
-  switch (kind) {
-    case 'question':
-      return `${from} asks you a question. It cannot see this conversation. Answer with session_message, kind "answer", session_id "${sender.id}": `
-    case 'answer':
-      return `${from} answers your question: `
-    case 'info':
-      return `${from} informs you, no answer is needed: `
-  }
 }
 
 /**
