@@ -105,7 +105,8 @@ commands are not recorded.
 A one-time key lets a tool outside DSH, for example a coding agent in another harness, send one report into one Session. It
 gets no answer of the agent. The Human makes a key in the "+" menu of the composer or on the page "Agent Threads", the agent
 with `session_external_key`, for its own Session only. Both get a sample prompt with the complete command. The key is shown
-once; the storage has only its SHA-256.
+once; the storage has only its SHA-256. Agents inside DSH never use a key between each other: they have `session_message` and
+`send_message`.
 
 | Choice | Values |
 | --- | --- |
@@ -113,9 +114,7 @@ once; the storage has only its SHA-256.
 | Reach | `this_machine` (default), or `internet`: the key then works at one public address only. |
 
 The public way is closed until the Human has made an `internet` key in the dialog once. This confirms the address that the
-dialog shows: the one under which he opened the page. An agent cannot confirm an address. After an external
-message it gets no `internet` key until the Human has written into the Session again, so that a text from the internet cannot
-simply ask for the next key. A prompt that the Human wrote before he saw the message but that runs after it counts too.
+dialog shows: the one under which he opened the page. An agent cannot confirm an address.
 
 `POST /external-message` is the only route of the plugin without a sign-in. The body is plain text in UTF-8: the key alone
 in the first line, then the text, 20,000 characters at most.
@@ -211,8 +210,6 @@ is finished is removed after `threadRetentionDays`, a key without a message one 
 - A one-time key is the whole permission to put one prompt into its Session. The card and the first block mark the text as
   external; they do not limit what the agent does with it. The key and the text are in the transcripts of both tools, and the
   operator of the tunnel can read them.
-- The rule that refuses `internet` keys after an external message looks at one Session. An agent can still ask the agent of
-  another Session to make such a key for that Session.
 - Requests through the tunnel reach the host from `127.0.0.1` too, so only the headers tell them from local ones. A proxy
   that replaces `Host` with a loopback name and adds no forwarding header would open `this_machine` keys to the outside.
   `cloudflared` keeps both.

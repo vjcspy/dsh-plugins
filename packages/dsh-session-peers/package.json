@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-peers",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "dsh plugin: the main agents of different top-level Sessions of one host can list, read and message each other, and talk in shared threads. They learn who else changed a file. A message that would wake a Session that is not loaded, that the Human stopped, or that has wider permissions waits for an Accept in a Web popup. A tool outside DSH can send one report into a Session with a one-time key.",
   "type": "module",
   "main": "lib/index.js",

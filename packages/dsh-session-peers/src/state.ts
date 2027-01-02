@@ -1,7 +1,7 @@
 /**
  * Facts about one Session that core does not publish: how its last turn ended, whether it takes part
  * in a debate, which thread posts it was told about, which messages
- * reached its log, whether a tool outside DSH wrote after the Human did, and whether its agent waits for an answer of the Human.
+ * reached its log, and whether its agent waits for an answer of the Human.
  *
  * All but the last are a Session projection, so they survive a restart and a rewind, and can be read for
  * an unloaded Session from the state cache. The last is live only: it is unknown for a wait that began before
@@ -35,11 +35,6 @@ const peerStateSchema = z.object({
   stoppedTurn: z.number().int().nullable(),
   /** The same, but a later turn does not clear it. Absent in a state stored before 0.4.0; read it with {@link lastStopOf}. */
   lastStop: z.number().int().nullable().optional(),
-  /**
-   * A message from outside reached the log after the last one of the Human. Not per turn: the result of a subagent
-   * or a goal round starts turns too, and they can still do what the message asked for.
-   */
-  externalSinceHuman: z.literal(true).optional(),
   debate: z.boolean(),
   /** Time of the newest turn or step boundary. */
   lastActivity: z.number().nullable(),
@@ -154,10 +149,8 @@ const peerProjection = {
         const { id, source } = event.data
         if (source.kind === 'user' || source.kind === 'agent-message' || source.kind === 'external-message') {
           const isExternal = source.kind === 'external-message'
-          const { externalSinceHuman, ...rest } = state
           return {
-            ...rest,
-            ...isExternal || (externalSinceHuman && source.kind !== 'user') ? { externalSinceHuman: true } : {},
+            ...state,
             received: [
               ...state.received.filter(({ time, seq }) => time > limit || seq !== undefined),
               { id, time: event.time, ...isExternal ? { seq: event.seq } : {} },

@@ -30,7 +30,6 @@ export type PeersErrorCode =
   | 'EXTERNAL_OFF'
   | 'TOO_MANY_KEYS'
   | 'NO_PUBLIC_ADDRESS'
-  | 'EXTERNAL_MESSAGE'
 
 /** A refused tool call or an undeliverable request; nothing was queued by the refused operation. */
 export class PeersError extends HarnessError {

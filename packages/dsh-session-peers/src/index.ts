@@ -82,5 +82,5 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   registerRoutes(ctx, { version, requests, store, threads, views, externals, messaging })
   registerExternalRoute(ctx, { externals, store, setting })
   registerPrompt(ctx, () => config.announce.get())
-  registerTools(ctx, { eligibility, briefs, outbox, store, threads, touches, states, externals })
+  registerTools(ctx, { eligibility, briefs, outbox, store, threads, touches, externals })
 }
